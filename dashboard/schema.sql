@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS domains (
     topics_json         TEXT DEFAULT '[]',
     concepts_json       TEXT DEFAULT '[]',
     products_json       TEXT DEFAULT '[]',
-    tier                TEXT CHECK (tier IN ('free_scan', 'quick_report', 'full_audit', 'sprint'))
+    tier                TEXT CHECK (tier IN ('free_scan', 'full_audit', 'sprint'))
                         DEFAULT 'free_scan',
     notes               TEXT,
     created_at          TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),

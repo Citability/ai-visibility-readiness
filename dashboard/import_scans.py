@@ -135,7 +135,7 @@ DOMAIN_META = {
         "industry": "consulting",
         "icp_fit": "HIGH",
         "topics": ["AI visibility", "AI citability", "AI SEO"],
-        "products": ["Free Scan", "Quick Report", "Full Audit", "Implementation Sprint"],
+        "products": ["Free Scan", "Full Audit", "Implementation Sprint"],
     },
     "chudi.dev": {
         "brand_name": "Chudi Nnorukam",
