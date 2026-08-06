@@ -30,7 +30,23 @@ import html
 from datetime import datetime
 from pathlib import Path
 
-CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
+def _resolve_chrome() -> str:
+    candidates = [
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+        "/Applications/Chromium.app/Contents/MacOS/Chromium",
+        "/Applications/Comet.app/Contents/MacOS/Comet",
+        "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+    ]
+    import os
+    override = os.environ.get("AVR_CHROME_BIN")
+    if override and Path(override).exists():
+        return override
+    for c in candidates:
+        if Path(c).exists():
+            return c
+    raise FileNotFoundError("No Chromium-based browser found; set AVR_CHROME_BIN.")
+
+CHROME = _resolve_chrome()
 
 # ---------------------------------------------------------------------------
 # Check labels & CEO-facing rationale

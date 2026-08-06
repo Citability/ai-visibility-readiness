@@ -358,7 +358,12 @@ def run_section_fact_block_density(url: str) -> dict[str, Any]:
             "url_audited": url,
             "error": err,
             "section_verdict": "NOT-EXTRACTABLE",
+            "pass_count": 0,
+            "total_checks": 5,
             "extractability_score": 0,
+            "recommendations": [
+                f"Fetch failed ({err}); audit could not run. If the site is behind a WAF/bot-protection that 403s programmatic clients, re-run from a browser-fetched HTML source or whitelist the auditor."
+            ],
             "label": "VERIFIABLE",
         }
     soup = BeautifulSoup(html, "lxml")
