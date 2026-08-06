@@ -41,7 +41,10 @@ citations_*.json
 !avr-baseline-*/**
 
 # Local SQLite DBs (rebuilt from import scripts)
+# The -shm/-wal WAL sidecars do NOT match `dashboard/*.db`; they need their own patterns.
 dashboard/*.db
+dashboard/*.db-shm
+dashboard/*.db-wal
 *.sqlite
 *.sqlite3
 
@@ -53,3 +56,16 @@ node_modules/
 # Logs
 *.log
 logs/
+
+# Generated audit output (same class as sample-audits/ and audit_*.md above)
+reports/
+
+# Scraped/imported source data for prospecting. Operator-private, same class as
+# prospect-scans/. Never commit: it is third-party post text, not our IP.
+incoming/
+
+# Dated pre-edit backups (scripts/*.bak.YYYYMMDD). Git is the backup.
+*.bak.*
+
+# Agent worktrees and session scratch. `.omc/` above covers the sibling harness dir.
+.claude/
