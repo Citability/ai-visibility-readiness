@@ -198,7 +198,7 @@ def run_audit(
 
         try:
             print(f"\n[v1.1.0/8] Running Citation Decay Rate audit (Bing CSV)...")
-            decay_results = run_section_citation_decay()
+            decay_results = run_section_citation_decay(audited_url=url)
             cd_path = os.path.join(output_dir, f"{report_name}_decay.json")
             with open(cd_path, "w") as f:
                 json.dump(decay_results, f, indent=2)

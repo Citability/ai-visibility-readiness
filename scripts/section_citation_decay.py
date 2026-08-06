@@ -47,8 +47,7 @@ from pathlib import Path
 from typing import Any
 
 
-CSV_GLOB_DEFAULT = str(Path.home() / "Downloads" / "chudi.dev_AIPerformanceOverviewStats_*.csv")
-SNAPSHOT_PATH = Path.home() / ".claude" / "state" / "bing-citations-snapshot.json"
+DEFAULT_DOMAIN = "chudi.dev"  # backwards-compat default; new callers should pass domain explicitly
 
 DECAY_SLOPE_STABLE_THRESHOLD = 0.05  # citations/day; under this is "flat"
 RETENTION_PASS_THRESHOLD = 0.80
@@ -56,12 +55,34 @@ MIN_DAYS_FOR_VALID_AUDIT = 30
 DISPLACEMENT_STDEV_MULTIPLIER = 1.5
 
 
-def find_latest_csv(glob_pattern: str | None = None) -> str | None:
-    pattern = glob_pattern or CSV_GLOB_DEFAULT
+def csv_glob_for_domain(domain: str) -> str:
+    return str(Path.home() / "Downloads" / f"{domain}_AIPerformanceOverviewStats_*.csv")
+
+
+def snapshot_path_for_domain(domain: str) -> Path:
+    return Path.home() / ".claude" / "state" / f"bing-citations-snapshot-{domain}.json"
+
+
+def extract_domain_from_url(url: str) -> str:
+    """Strip scheme + path; return apex domain (e.g. 'https://citability.dev/foo' -> 'citability.dev')."""
+    s = re.sub(r"^https?://", "", url.strip())
+    s = s.split("/")[0].split("?")[0]
+    return s.lower().removeprefix("www.")
+
+
+def extract_domain_from_csv_path(csv_path: str) -> str | None:
+    """Pull domain prefix from a Bing AI Performance CSV filename. None if pattern does not match."""
+    name = os.path.basename(csv_path)
+    m = re.match(r"^([a-z0-9.-]+)_AIPerformanceOverviewStats_", name, re.IGNORECASE)
+    return m.group(1).lower() if m else None
+
+
+def find_latest_csv(glob_pattern: str | None = None, domain: str | None = None) -> str | None:
+    """Find latest CSV. Domain parametrizes the default glob; glob_pattern overrides."""
+    pattern = glob_pattern or csv_glob_for_domain(domain or DEFAULT_DOMAIN)
     matches = glob.glob(pattern)
     if not matches:
         return None
-    # Sort by mtime descending; newest first.
     matches.sort(key=lambda p: os.path.getmtime(p), reverse=True)
     return matches[0]
 
@@ -235,21 +256,52 @@ def confidence_band(n_days: int) -> str:
     return "HIGH"
 
 
-def run_section_citation_decay(csv_path: str | None = None) -> dict[str, Any]:
-    actual_csv = csv_path or find_latest_csv()
+def run_section_citation_decay(
+    csv_path: str | None = None,
+    domain: str | None = None,
+    audited_url: str | None = None,
+) -> dict[str, Any]:
+    """Run the decay audit. Domain resolution priority: explicit domain > audited_url > DEFAULT_DOMAIN."""
+    resolved_domain = (domain or (extract_domain_from_url(audited_url) if audited_url else None) or DEFAULT_DOMAIN)
+    actual_csv = csv_path or find_latest_csv(domain=resolved_domain)
     if not actual_csv or not os.path.exists(actual_csv):
         return {
             "section_id": "section_citation_decay",
             "section_name": "Citation Decay Rate (the moat metric)",
             "section_verdict": "DATA-INSUFFICIENT",
             "error": "no_bing_csv_found",
+            "domain": resolved_domain,
             "recommendations": [{
                 "id": "rec-export-bing-csv",
                 "priority": 1,
                 "action": (
-                    "Export the Bing AI Performance Report CSV from "
-                    "bing.com/webmasters -> AI Performance Report -> Export CSV, save to "
-                    f"~/Downloads/chudi.dev_AIPerformanceOverviewStats_*.csv, then re-run this op."
+                    f"No Bing AI Performance CSV for {resolved_domain}. "
+                    f"Add the domain as a property at bing.com/webmasters, verify, then export the AI "
+                    f"Performance Report CSV and save to "
+                    f"~/Downloads/{resolved_domain}_AIPerformanceOverviewStats_<M>_<D>_<YYYY>.csv, then re-run."
+                ),
+            }],
+            "cost_usd": 0.0,
+            "label": "VERIFIABLE",
+        }
+    # Defensive same-domain check: refuse to silently substitute a CSV from a different domain.
+    csv_domain = extract_domain_from_csv_path(actual_csv)
+    if csv_domain and csv_domain != resolved_domain:
+        return {
+            "section_id": "section_citation_decay",
+            "section_name": "Citation Decay Rate (the moat metric)",
+            "section_verdict": "DATA-INSUFFICIENT",
+            "error": "csv_domain_mismatch",
+            "domain": resolved_domain,
+            "csv_source": actual_csv,
+            "csv_domain": csv_domain,
+            "recommendations": [{
+                "id": "rec-domain-mismatch",
+                "priority": 1,
+                "action": (
+                    f"Refused to silently substitute CSV. Audited domain is {resolved_domain} but the "
+                    f"available CSV ({os.path.basename(actual_csv)}) is for {csv_domain}. Add "
+                    f"{resolved_domain} as a Bing WMT property and export its own CSV before re-running."
                 ),
             }],
             "cost_usd": 0.0,
@@ -363,14 +415,16 @@ def main():
         description="AVR §7 Citation Decay Rate Audit",
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
-    parser.add_argument("--csv", help="Path to Bing AI Performance CSV (default: latest in ~/Downloads/)")
+    parser.add_argument("--csv", help="Path to Bing AI Performance CSV (default: latest matching --domain in ~/Downloads/)")
+    parser.add_argument("--domain", help=f"Apex domain whose CSV to audit (default: {DEFAULT_DOMAIN}). E.g. citability.dev.")
+    parser.add_argument("--url", help="Audited URL; domain extracted from it if --domain not passed.")
     parser.add_argument("-o", "--output", help="Write JSON result to this path")
     parser.add_argument("--quiet", action="store_true", help="Suppress progress prints")
     args = parser.parse_args()
 
     if not args.quiet:
         print(f"[section-decay] computing Citation Decay Rate ...", file=sys.stderr)
-    result = run_section_citation_decay(args.csv)
+    result = run_section_citation_decay(csv_path=args.csv, domain=args.domain, audited_url=args.url)
     if not args.quiet:
         print(f"[section-decay] verdict: {result['section_verdict']} (confidence: {result.get('confidence', 'N/A')})", file=sys.stderr)
         if "metrics" in result:
