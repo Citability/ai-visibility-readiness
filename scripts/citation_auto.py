@@ -607,11 +607,27 @@ def generate_fan_out_panel(
     return panel
 
 
+def is_unresolved(r: dict) -> bool:
+    """A NOT_CITED row is UNRESOLVED (not a genuine miss) when the engine
+    returned no evidence at all: no cited_urls, no response_snippet, no
+    error. A NOT_CITED row WITH cited_urls is a genuine miss (the engine
+    answered and cited other sites) and must keep counting. Row-level only
+    — never collapse this to an engine/platform-level rule.
+    """
+    return (
+        r["status"] == "NOT_CITED"
+        and not r.get("cited_urls")
+        and not (r.get("response_snippet") or "").strip()
+        and not r.get("error")
+    )
+
+
 def compute_results(results: list[dict]) -> dict:
     """Compute citation rate and confidence from test results."""
     total = len(results)
     errors = sum(1 for r in results if r["status"] == "ERROR")
-    testable = total - errors
+    unresolved = sum(1 for r in results if is_unresolved(r))
+    testable = total - errors - unresolved
     cited = sum(1 for r in results if r["status"] == "CITED")
 
     rate = cited / testable if testable > 0 else 0
@@ -642,18 +658,27 @@ def compute_results(results: list[dict]) -> dict:
     for r in results:
         p = r["platform"]
         if p not in platforms:
-            platforms[p] = {"cited": 0, "not_cited": 0, "error": 0, "total": 0}
+            platforms[p] = {"cited": 0, "not_cited": 0, "error": 0, "unresolved": 0, "total": 0}
         platforms[p]["total"] += 1
         if r["status"] == "CITED":
             platforms[p]["cited"] += 1
-        elif r["status"] == "NOT_CITED":
-            platforms[p]["not_cited"] += 1
         elif r["status"] == "ERROR":
             platforms[p]["error"] += 1
+        elif is_unresolved(r):
+            platforms[p]["unresolved"] += 1
+        elif r["status"] == "NOT_CITED":
+            platforms[p]["not_cited"] += 1
 
     for pdata in platforms.values():
-        testable_p = pdata["total"] - pdata["error"]
+        testable_p = pdata["total"] - pdata["error"] - pdata["unresolved"]
         pdata["citation_rate_pct"] = round(pdata["cited"] / testable_p * 100, 1) if testable_p > 0 else 0
+
+    dead_platforms = [p for p, v in platforms.items() if v["total"] > 0 and v["error"] == v["total"]]
+    if dead_platforms:
+        parts = [f"{p} returned errors on all {platforms[p]['total']} attempts" for p in dead_platforms]
+        quarantine_reason = "; ".join(parts)
+    else:
+        quarantine_reason = None
 
     # Per-category breakdown — load-bearing because the overall rate averages
     # incompatible query types (brand vs competitor vs tutorial-shape). Per-category
@@ -663,23 +688,25 @@ def compute_results(results: list[dict]) -> dict:
     for r in results:
         cat = r.get("category", "unknown")
         if cat not in categories:
-            categories[cat] = {"cited": 0, "not_cited": 0, "error": 0, "total": 0}
+            categories[cat] = {"cited": 0, "not_cited": 0, "error": 0, "unresolved": 0, "total": 0}
         categories[cat]["total"] += 1
         if r["status"] == "CITED":
             categories[cat]["cited"] += 1
-        elif r["status"] == "NOT_CITED":
-            categories[cat]["not_cited"] += 1
         elif r["status"] == "ERROR":
             categories[cat]["error"] += 1
+        elif is_unresolved(r):
+            categories[cat]["unresolved"] += 1
+        elif r["status"] == "NOT_CITED":
+            categories[cat]["not_cited"] += 1
     for cdata in categories.values():
-        testable_c = cdata["total"] - cdata["error"]
+        testable_c = cdata["total"] - cdata["error"] - cdata["unresolved"]
         cdata["citation_rate_pct"] = round(cdata["cited"] / testable_c * 100, 1) if testable_c > 0 else 0
 
     # Verdict — keyed off brand+topic_authority categories, not the overall rate.
     # The overall rate averages competitor and long_tail queries that are tutorial-
     # shape and not the right test for a citation-attribution claim.
     brand_topic_results = [r for r in results if r.get("category") in ("brand", "topic_authority")]
-    bt_testable = sum(1 for r in brand_topic_results if r["status"] != "ERROR")
+    bt_testable = sum(1 for r in brand_topic_results if r["status"] != "ERROR" and not is_unresolved(r))
     bt_cited = sum(1 for r in brand_topic_results if r["status"] == "CITED")
     bt_rate = bt_cited / bt_testable if bt_testable > 0 else 0
     if bt_rate > 0.4:
@@ -693,6 +720,7 @@ def compute_results(results: list[dict]) -> dict:
         "total_tests": total,
         "testable": testable,
         "errors": errors,
+        "unresolved": unresolved,
         "cited_count": cited,
         "citation_rate_pct": round(rate * 100, 1),
         "brand_topic_rate_pct": round(bt_rate * 100, 1),
@@ -706,6 +734,9 @@ def compute_results(results: list[dict]) -> dict:
         "by_platform": platforms,
         "by_category": categories,
         "verdict": verdict,
+        "dead_platforms": dead_platforms,
+        "quarantined": bool(dead_platforms),
+        "quarantine_reason": quarantine_reason,
     }
 
 
