@@ -19,6 +19,11 @@ Cost per audit (~30 queries):
   Live API queries, varies by platform.
 """
 
+# AVR section registry. Read by scripts/generate_checks_md.py to build
+# CHECKS.md. String ids only; the old numeric scheme collided.
+SECTION_ID = "section_ai_visibility"
+SECTION_NAME = "AI Visibility (live LLM polling)"
+
 import argparse
 import json
 import os

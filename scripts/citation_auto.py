@@ -23,6 +23,11 @@ Cost per audit (~80 queries with Gemini added):
   Gemini (2.5-flash + grounding)
 """
 
+# AVR section registry. Read by scripts/generate_checks_md.py to build
+# CHECKS.md. String ids only; the old numeric scheme collided.
+SECTION_ID = "section_citation_monitoring"
+SECTION_NAME = "Citation Monitoring (live LLM polling)"
+
 import argparse
 import hashlib
 import json
