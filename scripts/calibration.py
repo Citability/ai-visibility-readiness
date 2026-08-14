@@ -19,6 +19,12 @@ Resolution decisions (2026-04-30 plan):
     placeholders for AI sections, exits 2; Sections 1+2 still rendered)
 """
 from __future__ import annotations
+
+# AVR section registry. Read by scripts/generate_checks_md.py to build
+# CHECKS.md. String ids only; the old numeric scheme collided.
+SECTION_ID = "section_calibration_receipt"
+SECTION_NAME = "Calibration Receipt"
+
 import json
 import os
 import time

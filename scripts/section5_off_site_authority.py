@@ -19,6 +19,11 @@ Output JSON shape: see spec lines 84-106. Section verdict for Phase 1:
   FAIL    = 0 of 3 pass
 """
 
+# AVR section registry. Read by scripts/generate_checks_md.py to build
+# CHECKS.md. String ids only; the old numeric scheme collided.
+SECTION_ID = "section_off_site_authority"
+SECTION_NAME = "Off-Site Authority"
+
 import argparse
 import json
 import re
