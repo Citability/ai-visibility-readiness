@@ -127,8 +127,13 @@ def parse_audit_scripts(scripts_dir: Path) -> tuple[dict[str, list[str]], list[d
     for py in sorted(scripts_dir.glob("*.py")):
         text = py.read_text(encoding="utf-8", errors="replace")
 
-        for check_id in re.findall(r'"check"\s*:\s*"(\d+\.\d+_[a-z0-9_]+)"', text):
-            numbered.setdefault(check_id.split(".")[0], set()).add(check_id)
+        # Only files that DECLARE a section own checks. report_generator.py is a
+        # renderer, and its --self-check fixture contains `"check": "..."` ids that
+        # are not checks; harvesting them invented a 1.2_crawlability and a
+        # 2.4_semantic_html that no audit runs.
+        if re.search(r'"section"\s*:\s*"\d+_[a-z0-9_]+"', text):
+            for check_id in re.findall(r'"check"\s*:\s*"(\d+\.\d+_[a-z0-9_]+)"', text):
+                numbered.setdefault(check_id.split(".")[0], set()).add(check_id)
 
         # Two declaration styles, both read from code:
         #   dict literal   -> "section_id": "..."      (the section_*.py modules)
