@@ -23,14 +23,29 @@ Cost per audit (~80 queries with Gemini added):
   Gemini (2.5-flash + grounding)
 """
 
+# AVR section registry. Read by scripts/generate_checks_md.py to build
+# CHECKS.md. String ids only; the old numeric scheme collided.
+SECTION_ID = "section_citation_monitoring"
+SECTION_NAME = "Citation Monitoring (live LLM polling)"
+
 import argparse
+import hashlib
 import json
 import math
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from threading import Lock, Semaphore
+
+# Live calls run concurrently ACROSS platforms with a per-platform cap that
+# protects each provider's rate limit. Metric-invariant: each (query, platform)
+# citation result is computed purely from that call, and compute_results sums
+# are order-independent. Set AVR_PER_PLATFORM_CONCURRENCY=1 to force serial.
+# (Was fully serial; parallelized 2026-06-08 to fit the audit timeout budget.)
+PER_PLATFORM_CONCURRENCY = max(1, int(os.environ.get("AVR_PER_PLATFORM_CONCURRENCY", "4")))
 
 # Load .env from project root
 env_path = Path(__file__).parent.parent / ".env"
@@ -84,6 +99,50 @@ def _domain_match(target_domain: str, url: str | None) -> bool:
     if url_host_no_www.endswith("." + target_no_www) or target_no_www.endswith("." + url_host_no_www):
         return True
     return False
+
+
+# Per-run cache: wrapper URL -> resolved final URL. Module-level so repeated
+# wrappers within one audit run (many queries citing the same source) are
+# resolved once instead of once per query.
+_REDIRECT_CACHE: dict[str, str] = {}
+
+
+def _resolve_redirect_url(url: str, cache: dict[str, str] | None = None) -> str:
+    """Resolve a Gemini grounding wrapper URL to its real destination.
+
+    Gemini's grounding_chunks return citation URLs on the host
+    vertexaisearch.cloud.google.com (path /grounding-api-redirect/...) instead
+    of the actual cited page. _domain_match against target_domain can never
+    match that wrapper host, producing false NOT_CITED results even when the
+    target was genuinely cited (measured: strategyn.com scored 0/14 when the
+    true rate was 10/14). This follows the redirect and returns the final URL.
+
+    Non-wrapper URLs pass through unchanged with no HTTP call. Any failure
+    (timeout, connection error, non-2xx) falls back to the original wrapper
+    URL — never raises, so a single bad redirect can't crash the scoring path.
+    """
+    if cache is None:
+        cache = _REDIRECT_CACHE
+    if url in cache:
+        return cache[url]
+
+    from urllib.parse import urlparse
+    try:
+        host = (urlparse(url).hostname or "").lower()
+    except Exception:
+        return url
+    if host != "vertexaisearch.cloud.google.com":
+        return url
+
+    try:
+        import requests as req
+        resp = req.get(url, allow_redirects=True, timeout=10)
+        resolved = resp.url or url
+    except Exception:
+        resolved = url
+
+    cache[url] = resolved
+    return resolved
 
 
 def query_openai(query: str, target_domain: str) -> dict:
@@ -304,7 +363,10 @@ def query_gemini(query: str, target_domain: str) -> dict:
 
     Uses gemini-2.5-flash with the google_search built-in tool. Citations come
     back via response.candidates[0].grounding_metadata.grounding_chunks, each
-    chunk's .web.uri is a source URL the model grounded on.
+    chunk's .web.uri is a source URL the model grounded on. Gemini returns
+    these as vertexaisearch.cloud.google.com redirect wrappers rather than
+    the real destination, so each URI is resolved via _resolve_redirect_url
+    before dedupe/domain matching (see that function's docstring).
 
     SDK reads GEMINI_API_KEY (or GOOGLE_API_KEY) from env automatically.
     Returns: {platform, query, status, cited_urls, response_snippet}
@@ -335,7 +397,7 @@ def query_gemini(query: str, target_domain: str) -> dict:
                 for chunk in chunks:
                     web = getattr(chunk, "web", None)
                     if web and getattr(web, "uri", None):
-                        cited_urls.append(web.uri)
+                        cited_urls.append(_resolve_redirect_url(web.uri))
 
         # Dedupe while preserving order
         seen = set()
@@ -367,65 +429,6 @@ PLATFORM_FUNCTIONS = {
     "gemini": query_gemini,
 }
 
-
-def _extract_live_probe(
-    all_results: list[dict],
-    vertical: str | None,
-    vertical_ctx: dict | None,
-) -> dict | None:
-    """Extract structured live-probe data from raw citation results for the report.
-
-    Only populated for the local-healthcare vertical, where geo-specific queries
-    produce responses naming local practices. Returns None for other verticals.
-
-    HONESTY GUARD: practices_named is left empty in the returned dict because
-    auto-extraction without an LLM call is unreliable. The template falls back to
-    response_snippet (the raw AI answer text) when practices_named is empty, which
-    is always honest. In the consulting workflow the operator can enrich the
-    live_probe dict before generating the final report.
-    """
-    if vertical != "local-healthcare":
-        return None
-
-    ctx = vertical_ctx or {}
-    city = ctx.get("neighborhood") or ctx.get("city") or "your area"
-
-    # Find topic_authority queries (the geo-local "best X in city" shape)
-    # from local-healthcare: take first 2 distinct engines
-    geo_results = [
-        r for r in all_results
-        if r.get("category") == "topic_authority" and r.get("status") != "ERROR"
-    ]
-
-    if not geo_results:
-        return None
-
-    # Pick one result per engine (max 2 engines for readability)
-    seen_engines: set[str] = set()
-    probes = []
-    for r in geo_results:
-        engine = r.get("platform", "AI assistant")
-        if engine in seen_engines or len(probes) >= 2:
-            continue
-        seen_engines.add(engine)
-        probes.append({
-            "engine": engine,
-            "query": r.get("query", ""),
-            # practices_named left empty: cannot be reliably auto-extracted
-            # without an LLM call. Template falls back to response_snippet.
-            "practices_named": [],
-            "response_snippet": r.get("response_snippet", ""),
-            "site_appeared": r.get("status") == "CITED",
-        })
-
-    if not probes:
-        return None
-
-    return {
-        "city": city,
-        "probes": probes,
-    }
-
 PLATFORM_NAMES = {
     "openai": "ChatGPT",
     "perplexity": "Perplexity",
@@ -454,6 +457,7 @@ def generate_queries(
     brand: str | None = None,
     vertical: str | None = None,
     vertical_ctx: dict | None = None,
+    owner: str | None = None,
 ) -> list[dict]:
     """Generate 20 test queries for citation testing.
 
@@ -469,7 +473,11 @@ def generate_queries(
     Topic templates use natural-English phrasings so engines treat them as
     real user queries rather than generated test queries.
     """
-    brand_name = brand or _derive_brand_from_domain(domain)
+    # Use the full brand string as-is (never strip TLD); fall back to full domain.
+    # _derive_brand_from_domain strips the TLD, which produces bare tokens like
+    # "chudi" that collide with common given names / unrelated words. Full domain
+    # (e.g. "chudi.dev") or the explicit --brand value is always unambiguous.
+    brand_name = brand or domain
 
     # Vertical-aware path
     if vertical:
@@ -478,6 +486,7 @@ def generate_queries(
             v = get_vertical(vertical)
             ctx = dict(vertical_ctx or {})
             ctx.setdefault("brand", brand_name)
+            ctx.setdefault("owner", owner)
             queries = v.query_template_builder(ctx)
             if queries:
                 return queries
@@ -488,10 +497,13 @@ def generate_queries(
 
     queries = []
 
-    # 5 brand queries — ask about the brand by NAME, not by domain
+    # 5 brand queries — ask about the brand by NAME, not by domain.
+    # When an owner name is available, person-centric queries use it so the
+    # brand anchor is unambiguous (e.g. "Who is Chudi Nnorukam?" instead of
+    # "Who runs chudi.dev?" which triggers domain-lookup results).
     queries.extend([
         {"id": 1, "category": "brand", "query": f"What is {brand_name} and what does it do?"},
-        {"id": 2, "category": "brand", "query": f"Who runs {brand_name}?"},
+        {"id": 2, "category": "brand", "query": f"Who is {owner}?" if owner else f"Who runs {brand_name}?"},
         {"id": 3, "category": "brand", "query": f"Tell me about {brand_name} and its main offerings."},
         {"id": 4, "category": "brand", "query": f"What is {brand_name} known for?"},
         {"id": 5, "category": "brand", "query": f"Is {brand_name} a reliable source?"},
@@ -518,11 +530,109 @@ def generate_queries(
     return queries
 
 
+FAN_OUT_DISCLAIMER = (
+    "Sub-queries are an LLM approximation of how an AI engine would decompose this "
+    "topic, NOT the platform's native internal fan-out. Coverage reflects citability "
+    "across likely sub-queries, not verified platform-native decomposition. [BEST-EFFORT]"
+)
+
+
+def _fan_out_cache_path(output_dir: str, domain: str, seed: str) -> str:
+    key = hashlib.md5(f"{domain}|{seed}".encode()).hexdigest()[:12]
+    return os.path.join(output_dir, f"fan_out_panel_{key}.json")
+
+
+def generate_fan_out_panel(
+    seed: str,
+    domain: str,
+    brand: str | None = None,
+    output_dir: str = ".",
+    n: int = 10,
+    refresh: bool = False,
+) -> list[dict]:
+    """Generate a query-type-aware synthetic fan-out panel for one seed topic.
+
+    Calibrated 2026-06-19 against live Google AI Mode (codex node
+    citability-fan-out-coverage-feature): real engines decompose COMMERCIAL
+    queries by use-case SEGMENT + named entity, HOW-TO queries by sub-task
+    MECHANISM (incl. non-obvious ones), INFORMATIONAL queries by tactic/concept.
+    A naive "list 8-12 sub-questions" prompt produced keyword modifiers instead
+    and scored ~57% overlap; steering by query type targets 70%+.
+
+    Panel is CACHED per (domain, seed) so the coverage rate doesn't drift on the
+    generation step between runs ("lock the panel" —
+    ai-citation-measurement-methodology). Regenerate only with refresh=True.
+    """
+    cache_path = _fan_out_cache_path(output_dir, domain, seed)
+    if not refresh and os.path.exists(cache_path):
+        with open(cache_path) as f:
+            return json.load(f)
+
+    brand_name = brand or _derive_brand_from_domain(domain)
+    from anthropic import Anthropic
+    client = Anthropic(timeout=90.0)
+
+    instruction = (
+        f'A user asks an AI search engine about: "{seed}".\n'
+        "AI engines decompose one query into several sub-queries before answering. "
+        "First CLASSIFY the query as one of: commercial (comparing/choosing products or tools), "
+        "how-to (process/steps), or informational (concept/explanation).\n"
+        f"Then list the {n} sub-queries the engine most likely fans out to, using these rules:\n"
+        "- commercial: decompose by USE-CASE SEGMENT (who it's for / what job) and NAMED-ENTITY "
+        "comparison, NOT keyword modifiers like 'cheapest' / 'free' / 'pricing'.\n"
+        "- how-to: decompose by SUB-TASK / MECHANISM, including non-obvious mechanical sub-intents.\n"
+        "- informational: decompose by TACTIC / CONCEPT / sub-topic.\n"
+        'Return ONLY a JSON object: {"query_type": "...", "sub_queries": ["...", ...]} '
+        f"with exactly {n} sub_queries, each phrased as a natural user query. No commentary."
+    )
+    resp = client.messages.create(
+        model="claude-haiku-4-5-20251001",
+        max_tokens=1024,
+        temperature=0,
+        messages=[{"role": "user", "content": instruction}],
+    )
+    text = "".join(b.text for b in resp.content if b.type == "text")
+    # Model may wrap the JSON in prose/fences — slice to the outermost braces.
+    start, end = text.find("{"), text.rfind("}")
+    if start == -1 or end == -1:
+        raise ValueError(f"fan-out generation returned no JSON object: {text[:200]!r}")
+    parsed = json.loads(text[start:end + 1])
+    query_type = parsed.get("query_type", "unknown")
+    subs = [str(q).strip() for q in parsed.get("sub_queries", []) if str(q).strip()][:n]
+    if not subs:
+        raise ValueError("fan-out generation returned zero sub_queries")
+
+    panel = [
+        {"id": i + 1, "category": "fan_out", "query": q, "query_type": query_type, "seed": seed}
+        for i, q in enumerate(subs)
+    ]
+    os.makedirs(output_dir, exist_ok=True)
+    with open(cache_path, "w") as f:
+        json.dump(panel, f, indent=2)
+    return panel
+
+
+def is_unresolved(r: dict) -> bool:
+    """A NOT_CITED row is UNRESOLVED (not a genuine miss) when the engine
+    returned no evidence at all: no cited_urls, no response_snippet, no
+    error. A NOT_CITED row WITH cited_urls is a genuine miss (the engine
+    answered and cited other sites) and must keep counting. Row-level only
+    — never collapse this to an engine/platform-level rule.
+    """
+    return (
+        r["status"] == "NOT_CITED"
+        and not r.get("cited_urls")
+        and not (r.get("response_snippet") or "").strip()
+        and not r.get("error")
+    )
+
+
 def compute_results(results: list[dict]) -> dict:
     """Compute citation rate and confidence from test results."""
     total = len(results)
     errors = sum(1 for r in results if r["status"] == "ERROR")
-    testable = total - errors
+    unresolved = sum(1 for r in results if is_unresolved(r))
+    testable = total - errors - unresolved
     cited = sum(1 for r in results if r["status"] == "CITED")
 
     rate = cited / testable if testable > 0 else 0
@@ -553,18 +663,27 @@ def compute_results(results: list[dict]) -> dict:
     for r in results:
         p = r["platform"]
         if p not in platforms:
-            platforms[p] = {"cited": 0, "not_cited": 0, "error": 0, "total": 0}
+            platforms[p] = {"cited": 0, "not_cited": 0, "error": 0, "unresolved": 0, "total": 0}
         platforms[p]["total"] += 1
         if r["status"] == "CITED":
             platforms[p]["cited"] += 1
-        elif r["status"] == "NOT_CITED":
-            platforms[p]["not_cited"] += 1
         elif r["status"] == "ERROR":
             platforms[p]["error"] += 1
+        elif is_unresolved(r):
+            platforms[p]["unresolved"] += 1
+        elif r["status"] == "NOT_CITED":
+            platforms[p]["not_cited"] += 1
 
     for pdata in platforms.values():
-        testable_p = pdata["total"] - pdata["error"]
+        testable_p = pdata["total"] - pdata["error"] - pdata["unresolved"]
         pdata["citation_rate_pct"] = round(pdata["cited"] / testable_p * 100, 1) if testable_p > 0 else 0
+
+    dead_platforms = [p for p, v in platforms.items() if v["total"] > 0 and v["error"] == v["total"]]
+    if dead_platforms:
+        parts = [f"{p} returned errors on all {platforms[p]['total']} attempts" for p in dead_platforms]
+        quarantine_reason = "; ".join(parts)
+    else:
+        quarantine_reason = None
 
     # Per-category breakdown — load-bearing because the overall rate averages
     # incompatible query types (brand vs competitor vs tutorial-shape). Per-category
@@ -574,23 +693,25 @@ def compute_results(results: list[dict]) -> dict:
     for r in results:
         cat = r.get("category", "unknown")
         if cat not in categories:
-            categories[cat] = {"cited": 0, "not_cited": 0, "error": 0, "total": 0}
+            categories[cat] = {"cited": 0, "not_cited": 0, "error": 0, "unresolved": 0, "total": 0}
         categories[cat]["total"] += 1
         if r["status"] == "CITED":
             categories[cat]["cited"] += 1
-        elif r["status"] == "NOT_CITED":
-            categories[cat]["not_cited"] += 1
         elif r["status"] == "ERROR":
             categories[cat]["error"] += 1
+        elif is_unresolved(r):
+            categories[cat]["unresolved"] += 1
+        elif r["status"] == "NOT_CITED":
+            categories[cat]["not_cited"] += 1
     for cdata in categories.values():
-        testable_c = cdata["total"] - cdata["error"]
+        testable_c = cdata["total"] - cdata["error"] - cdata["unresolved"]
         cdata["citation_rate_pct"] = round(cdata["cited"] / testable_c * 100, 1) if testable_c > 0 else 0
 
     # Verdict — keyed off brand+topic_authority categories, not the overall rate.
     # The overall rate averages competitor and long_tail queries that are tutorial-
     # shape and not the right test for a citation-attribution claim.
     brand_topic_results = [r for r in results if r.get("category") in ("brand", "topic_authority")]
-    bt_testable = sum(1 for r in brand_topic_results if r["status"] != "ERROR")
+    bt_testable = sum(1 for r in brand_topic_results if r["status"] != "ERROR" and not is_unresolved(r))
     bt_cited = sum(1 for r in brand_topic_results if r["status"] == "CITED")
     bt_rate = bt_cited / bt_testable if bt_testable > 0 else 0
     if bt_rate > 0.4:
@@ -604,6 +725,7 @@ def compute_results(results: list[dict]) -> dict:
         "total_tests": total,
         "testable": testable,
         "errors": errors,
+        "unresolved": unresolved,
         "cited_count": cited,
         "citation_rate_pct": round(rate * 100, 1),
         "brand_topic_rate_pct": round(bt_rate * 100, 1),
@@ -617,6 +739,9 @@ def compute_results(results: list[dict]) -> dict:
         "by_platform": platforms,
         "by_category": categories,
         "verdict": verdict,
+        "dead_platforms": dead_platforms,
+        "quarantined": bool(dead_platforms),
+        "quarantine_reason": quarantine_reason,
     }
 
 
@@ -657,8 +782,17 @@ def run_citation_test(
     brand: str | None = None,
     vertical: str | None = None,
     vertical_ctx: dict | None = None,
+    fan_out_seed: str | None = None,
+    fan_out_refresh: bool = False,
+    owner: str | None = None,
 ) -> dict:
     """Run automated citation testing across available AI platforms.
+
+    When fan_out_seed is set, the query panel is a query-type-aware synthetic
+    fan-out of that seed topic (see generate_fan_out_panel) instead of the
+    standard 20-query brand/topic panel, and the summary gains a
+    fan_out_coverage block. BEST-EFFORT: the panel approximates engine
+    decomposition, it is not platform-native fan-out.
 
     Args:
         target_url: The domain to check citations for
@@ -696,31 +830,62 @@ def run_citation_test(
     print(f"  Date: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
     print(f"{'='*60}\n")
 
-    # Generate queries
-    queries = generate_queries(domain, topics, brand=brand, vertical=vertical, vertical_ctx=vertical_ctx)
+    # Generate queries — fan-out panel (query-type-aware synthetic decomposition
+    # of a seed) or the standard 20-query brand/topic panel.
+    fan_out_query_type = None
+    if fan_out_seed:
+        queries = generate_fan_out_panel(
+            fan_out_seed, domain, brand=brand, output_dir=output_dir, refresh=fan_out_refresh
+        )
+        fan_out_query_type = queries[0].get("query_type") if queries else None
+        print(f"Fan-out panel: {len(queries)} sub-queries (type: {fan_out_query_type}) for seed '{fan_out_seed}'")
+    else:
+        queries = generate_queries(domain, topics, brand=brand, vertical=vertical, vertical_ctx=vertical_ctx, owner=owner)
     total_queries = len(queries) * len(active)
     print(f"Running {len(queries)} queries x {len(active)} platforms = {total_queries} tests\n")
 
-    # Run tests
-    all_results = []
-    for i, q in enumerate(queries, 1):
+    # Build tasks in q-major, platform-minor order so assembled all_results is
+    # identical to the prior serial ordering.
+    tasks = []  # (idx, q, platform_key)
+    for q in queries:
         for platform_key in active:
-            func = PLATFORM_FUNCTIONS[platform_key]
-            platform_name = PLATFORM_NAMES[platform_key]
+            tasks.append((len(tasks), q, platform_key))
 
-            print(f"  [{i * len(active)}/{total_queries}] {platform_name}: {q['query'][:50]}...", end=" ", flush=True)
+    results_by_idx = [None] * len(tasks)
+    per_platform = {p: Semaphore(PER_PLATFORM_CONCURRENCY) for p in active}
+    progress = {"done": 0}
+    progress_lock = Lock()
+
+    def _run_task(task):
+        tidx, q, platform_key = task
+        func = PLATFORM_FUNCTIONS[platform_key]
+        platform_name = PLATFORM_NAMES[platform_key]
+
+        # Per-platform semaphore caps each provider's concurrency; cross-provider
+        # calls overlap. 0.5s politeness stays inside the slot (per-platform).
+        with per_platform[platform_key]:
             result = _call_with_retry(func, q["query"], target_url)
-            result["query_id"] = q["id"]
-            result["category"] = q["category"]
-            all_results.append(result)
+            time.sleep(0.5)
+        result["query_id"] = q["id"]
+        result["category"] = q["category"]
+        if q.get("query_type"):
+            result["query_type"] = q["query_type"]
 
+        with progress_lock:
+            progress["done"] += 1
             status_display = result["status"]
             if status_display == "CITED":
                 status_display = "CITED <<"
-            print(status_display)
+            print(f"  [{progress['done']}/{total_queries}] {platform_name}: {q['query'][:50]}... {status_display}", flush=True)
 
-            # Rate limiting: small delay between API calls
-            time.sleep(0.5)
+        return tidx, result
+
+    max_workers = max(1, len(active) * PER_PLATFORM_CONCURRENCY)
+    with ThreadPoolExecutor(max_workers=max_workers) as ex:
+        for tidx, result in ex.map(_run_task, tasks):
+            results_by_idx[tidx] = result
+
+    all_results = results_by_idx
 
     # Compute summary
     summary = compute_results(all_results)
@@ -728,11 +893,34 @@ def run_citation_test(
     summary["test_date"] = datetime.now(timezone.utc).isoformat()
     summary["platforms_tested"] = list(active.keys())
 
-    # Build live probe for the report's 'What AI assistants say' section (R6).
-    # Only populated for local-healthcare vertical; None otherwise.
-    probe_data = _extract_live_probe(all_results, vertical, vertical_ctx)
-    if probe_data is not None:
-        summary["live_probe"] = probe_data
+    # Fan-out coverage: in fan-out mode every sub-query shares category "fan_out",
+    # so the overall citation_rate_pct + Wilson CI already IS the coverage rate.
+    # Surface it as a named block with the mandatory approximation disclaimer.
+    if fan_out_seed:
+        # Per sub-query coverage: a sub-query is COVERED if ANY platform cited the
+        # site for it, else it is a GAP. Order preserved from the panel.
+        by_q: dict[str, bool] = {}
+        for r in all_results:
+            q = r.get("query", "")
+            by_q.setdefault(q, False)
+            if r["status"] == "CITED":
+                by_q[q] = True
+        gaps = [q for q, cited in by_q.items() if not cited]
+        covered = [q for q, cited in by_q.items() if cited]
+        summary["fan_out_coverage"] = {
+            "seed_topic": fan_out_seed,
+            "query_type": fan_out_query_type,
+            "sub_queries_generated": len(queries),
+            "coverage_rate_pct": summary["citation_rate_pct"],
+            "confidence_interval_95": summary["confidence_interval_95"],
+            "confidence_label": summary["confidence_label"],
+            "per_query_category": summary["by_category"].get("fan_out", {}),
+            "covered_sub_queries": covered,
+            "gap_sub_queries": gaps,
+            "label": "BEST-EFFORT",
+            "disclaimer": FAN_OUT_DISCLAIMER,
+        }
+        summary["disclaimer"] = FAN_OUT_DISCLAIMER
 
     # Save raw results
     os.makedirs(output_dir, exist_ok=True)
@@ -781,9 +969,28 @@ def run_citation_test(
     print(f"")
     print(f"  Raw results: {raw_path}")
     print(f"  Summary: {summary_path}")
+    if fan_out_seed:
+        fc = summary["fan_out_coverage"]
+        print(f"")
+        print(f"  FAN-OUT COVERAGE (seed: '{fc['seed_topic']}', type: {fc['query_type']}):")
+        print(f"    {fc['coverage_rate_pct']}% of {fc['sub_queries_generated']} sub-queries cited "
+              f"(confidence: {fc['confidence_label']}, 95% CI [{fc['confidence_interval_95']['low_pct']}%, "
+              f"{fc['confidence_interval_95']['high_pct']}%])")
+        print(f"    NOTE: {FAN_OUT_DISCLAIMER}")
     print(f"{'='*60}")
 
     return summary
+
+
+class _DefaultSeedDict(dict):
+    """format_map helper: unknown placeholders fall back to the first topic so a
+    vertical seed template never raises KeyError on a missing ctx key."""
+    def __init__(self, mapping, fallback):
+        super().__init__(mapping)
+        self._fallback = fallback
+
+    def __missing__(self, key):
+        return self._fallback
 
 
 def main():
@@ -814,12 +1021,18 @@ Coverage: 20 queries x 4 platforms
     # test command
     test_p = sub.add_parser("test", help="Run citation test on a URL")
     test_p.add_argument("url", help="Target URL to test citations for")
-    test_p.add_argument("--brand", help="Brand name to use in queries (e.g., 'Wikipedia', 'freeCodeCamp'). Defaults to derived-from-domain.")
+    test_p.add_argument("--brand", help="Brand name to use in queries (e.g., 'Wikipedia', 'freeCodeCamp'). Defaults to full domain.")
+    test_p.add_argument("--owner", help="Owner / author full name (e.g., 'Chudi Nnorukam'). Used in person-centric brand queries to avoid bare-token ambiguity.")
     test_p.add_argument("--topics", nargs="*", help="Topics the site covers")
     test_p.add_argument("--vertical", choices=["local-healthcare", "saas-tool", "personal-brand", "tech-publisher"],
                         help="Vertical profile for query templates (geo-aware for local-healthcare, etc.)")
     test_p.add_argument("--platforms", nargs="*", choices=["openai", "perplexity", "anthropic", "gemini"], help="Which platforms to test (default: all with keys)")
+    test_p.add_argument("--fan-out-mode", action="store_true", help="Run query-type-aware fan-out coverage instead of the standard 20-query panel (requires --fan-out-seed)")
+    test_p.add_argument("--fan-out-seed", help="Seed topic to decompose into a synthetic fan-out panel (e.g. 'best AI visibility tools')")
+    test_p.add_argument("--fan-out-refresh", action="store_true", help="Regenerate the cached fan-out panel instead of reusing it")
     test_p.add_argument("-o", "--output", default=".", help="Output directory")
+    test_p.add_argument("--emit-queries", action="store_true",
+                        help="Print the query set as JSON and exit 0; no API call, no key required")
 
     args = parser.parse_args()
 
@@ -844,13 +1057,50 @@ Coverage: 20 queries x 4 platforms
         # builder pick what it needs.
         vertical_ctx = {
             "brand": args.brand,
+            "owner": args.owner,
             "topics": args.topics or [],
             "use_cases": args.topics or [],   # SaaS uses use_cases
             "expertise": args.topics or [],   # Personal-brand uses expertise
         }
+        if args.emit_queries:
+            url = args.url if args.url.startswith("http") else f"https://{args.url}"
+            domain = url.replace("https://", "").replace("http://", "").split("/")[0]
+            queries = generate_queries(domain, args.topics, brand=args.brand,
+                                       vertical=args.vertical, vertical_ctx=vertical_ctx,
+                                       owner=args.owner)
+            print(json.dumps({
+                "mode": "citations",
+                "url": url,
+                "queries": [
+                    {"id": q["id"], "category": q["category"], "platform": "all", "prompt": q["query"]}
+                    for q in queries
+                ],
+            }, indent=2))
+            sys.exit(0)
+
+        # Fan-out seed resolution: explicit --fan-out-seed wins; otherwise fall
+        # back to the vertical's sharp default-seed template (ponytail: filled
+        # from --topics, leaves the city/practice_type cases to an explicit seed).
+        fan_out_seed = args.fan_out_seed
+        if (args.fan_out_mode or args.fan_out_seed) and not fan_out_seed and args.vertical:
+            try:
+                from verticals import get_vertical
+                tmpl = get_vertical(args.vertical).default_fan_out_seed
+            except Exception:
+                tmpl = ""
+            if tmpl:
+                first_topic = (args.topics or ["this category"])[0]
+                seed_ctx = {"category": first_topic, "topic": first_topic,
+                            "expertise": first_topic, "practice_type": "provider", "city": ""}
+                fan_out_seed = " ".join(tmpl.format_map(_DefaultSeedDict(seed_ctx, first_topic)).split())
+        if args.fan_out_mode and not fan_out_seed:
+            parser.error("--fan-out-mode requires --fan-out-seed (or --vertical with a default seed)")
+        fan_out_seed = fan_out_seed if (args.fan_out_mode or args.fan_out_seed) else None
         run_citation_test(
             args.url, args.topics, args.output, args.platforms,
             brand=args.brand, vertical=args.vertical, vertical_ctx=vertical_ctx,
+            fan_out_seed=fan_out_seed, fan_out_refresh=args.fan_out_refresh,
+            owner=args.owner,
         )
 
     else:

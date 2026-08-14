@@ -6,6 +6,17 @@ A transparent, tiered audit methodology for measuring website readiness for both
 **Version:** 1.2.0
 **Last Updated:** 2026-04-21
 
+> **This file is the methodology, not the check list.** It explains how each
+> check is designed and why. For what actually runs today, read
+> [CHECKS.md](./CHECKS.md), which is generated from the audit code and cannot
+> disagree with it. Where this file describes something that is not in
+> CHECKS.md, the heading says so.
+>
+> The version number above is not a reliable citation. Two numbering lineages
+> exist and both use v1.1.0; see [Known issue: two version
+> lineages](./README.md#known-issue-two-version-lineages-share-the-number-v110).
+> Cite CHECKS.md and a commit SHA instead.
+
 ## Philosophy
 
 Every check in this framework is labeled with its evidence tier:
@@ -116,7 +127,12 @@ for b in blocks:
 
 ---
 
-### Check 1.4: Mobile Friendliness [VERIFIABLE]
+### Check 1.4: Mobile Friendliness [VERIFIABLE] [SPEC ONLY, NOT IMPLEMENTED]
+
+**Status:** specified here, never written. No script in `scripts/` runs it, so it
+is absent from [CHECKS.md](./CHECKS.md) and no audit may report a result for it.
+Section 1 therefore has five checks, not six. The spec is kept because it is
+still the design if the check is ever built.
 
 **What it measures:** Whether the page renders correctly on mobile viewports and is touch-friendly.
 
@@ -477,7 +493,11 @@ Wilson is preferred over normal-approximation intervals because citation rates c
 
 ---
 
-### Check 3.3: Retrieval Quality Assessment [BEST-EFFORT]
+### Check 3.3: Retrieval Quality Assessment [BEST-EFFORT] [MANUAL, NO SCRIPT]
+
+**Status:** an analyst reads the responses and scores them by hand. Nothing in
+`scripts/` automates it, so it does not appear in [CHECKS.md](./CHECKS.md). A
+report may include it only when a human actually did the reading.
 
 **What it measures:** When your content IS cited, how accurately is it represented?
 
@@ -568,3 +588,8 @@ Sections 1 and 2 produce identical results when run by different people on the s
 - **v1.0.0** (2026-03-31): Initial release. 15 checks across 3 tiers.
 - **v1.1.0** (2026-04-05): Removed Check 2.1 (llms.txt). No major AI company confirms reading it. Renumbered Section 2 checks 2.1-2.5. Added explicit exclusion rationale for llms.txt, ai.txt, and .well-known/llms.json.
 - **v1.2.0** (2026-04-21): Three additive changes, no check removals or renumberings. (1) Added `GLOSSARY.md` as terminology source of truth, referenced from the new §Terminology subsection. (2) Added Wilson 95% confidence-interval math to Check 3.1, specifying how the LOW / MODERATE / HIGH confidence labels map to `n` and half-width, and requiring interval reporting alongside bare rates. (3) Added §Site-Type Specializations pointing to three overlays in `overlays/` (blog, SaaS, landing page); overlays never change core verdict rules except where documented inside the overlay.
+
+**This lineage stops at v1.2.0.** The README then restarted numbering at v1.1.0
+(shipped 2026-05-22), which is later in time but lower in number. Neither number
+identifies an audit reliably. Version numbering is retired in favour of
+[CHECKS.md](./CHECKS.md) plus a commit SHA.
