@@ -19,7 +19,7 @@ referencing "15 checks" is stale — this glossary matches the current spec.
 A project-based service that measures a site's readiness to be retrieved and cited
 by AI-powered search systems (ChatGPT, Perplexity, Google AI Overviews, Claude,
 Gemini). Unlike a classical SEO audit, an AVR audit labels every check as
-`[VERIFIABLE]` or `[BEST-EFFORT]` and refuses to collapse the result into a single
+`[CHECKED]` or `[ESTIMATED]` and refuses to collapse the result into a single
 composite score. → `FRAMEWORK.md` §Philosophy.
 
 ### Prompt Landscape
@@ -43,10 +43,10 @@ The overall verdict of an AVR audit. Exactly one of: `AI-READY`,
 → `FRAMEWORK.md` §Overall Readiness Assessment.
 
 ### Evidence Tier
-The label every AVR check carries. `[VERIFIABLE]` = objective, reproducible,
-backed by a free API or CLI — anyone gets the same answer. `[BEST-EFFORT]` =
+The label every AVR check carries. `[CHECKED]` = objective, reproducible,
+backed by a free API or CLI — anyone gets the same answer. `[ESTIMATED]` =
 point-in-time observation whose result varies by session, location, and phrasing.
-Sections 1 and 2 are fully `[VERIFIABLE]`; Section 3 is fully `[BEST-EFFORT]`.
+Sections 1 and 2 are fully `[CHECKED]`; Section 3 is fully `[ESTIMATED]`.
 → `FRAMEWORK.md` §Philosophy.
 
 ---
@@ -115,7 +115,7 @@ benchmark: average gap 36.3pp).
 ### Topical Relevance
 How closely a page's content matches the semantic intent of a query cluster. Not
 a direct AVR check; a prerequisite for citation. A site that passes every AVR
-`[VERIFIABLE]` check but has no content addressing the query cluster will still
+`[CHECKED]` check but has no content addressing the query cluster will still
 score `NOT_CITED` on Check 3.1. → `overlays/blog.md` §Tier 3 adjustments.
 
 ### Entity Relevance
@@ -224,7 +224,7 @@ never averaged — they roll up to the status verdict via the rule table.
 → `FRAMEWORK.md` §Per-Section Verdicts.
 
 ### Confidence Tier
-The label attached to every `[BEST-EFFORT]` result indicating sample size and
+The label attached to every `[ESTIMATED]` result indicating sample size and
 stability. `LOW` = 60 query-platform pairs (one round of Check 3.1);
 `MODERATE` = ~180 pairs (three rounds); `HIGH` = 600+ pairs (ten rounds or a
 Wilson 95% CI narrower than ±10pp). See Framework §Check 3.1 and the tightened
@@ -240,7 +240,7 @@ would not appear on a universal audit. → `overlays/*.md` §Type-specific check
 
 ### Composite Score (deliberately NOT used)
 A single 0–100 number summarizing AVR performance. AVR v1 refuses to produce
-one. Rationale: a composite mixes `[VERIFIABLE]` and `[BEST-EFFORT]` tiers,
+one. Rationale: a combined figure mixes `[CHECKED]` and `[ESTIMATED]` tiers,
 creating false precision; it hides which tier is failing, so a client cannot
 act on it; and no vendor has published a ground-truth validation for any
 composite in this space. "If a vendor sells you an AEO score, ask them: what is
