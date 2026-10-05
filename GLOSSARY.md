@@ -20,7 +20,7 @@ A project-based service that measures a site's readiness to be retrieved and cit
 by AI-powered search systems (ChatGPT, Perplexity, Google AI Overviews, Claude,
 Gemini). Unlike a classical SEO audit, an AVR audit labels every check as
 `[CHECKED]` or `[ESTIMATED]` and refuses to collapse the result into a single
-composite score. → `FRAMEWORK.md` §Philosophy.
+combined figure. → `FRAMEWORK.md` §Philosophy.
 
 ### Prompt Landscape
 The structured set of queries representing what a real user would ask an AI system
@@ -214,7 +214,7 @@ The single-value output of an AVR audit. One of:
 - **FOUNDATION-READY** — SEO `PASS`, AI Infrastructure `PARTIAL` or `FAIL`.
 - **NOT-READY** — SEO `FAIL` (overrides everything).
 
-The verdict exposes *which tier is failing*, which a composite score would hide.
+The verdict exposes *which tier is failing*, which a combined figure would hide.
 → `FRAMEWORK.md` §Overall Readiness Assessment.
 
 ### Section Verdict
@@ -238,11 +238,11 @@ best-practice list, never a "do all of these" dump. An overlay's
 `Type-specific checks` section can generate type-specific recommendations that
 would not appear on a universal audit. → `overlays/*.md` §Type-specific checks.
 
-### Composite Score (deliberately NOT used)
-A single 0–100 number summarizing AVR performance. AVR v1 refuses to produce
+### Combined figure (deliberately NOT used)
+A combined percent figure summarizing AVR performance. AVR v1 refuses to produce
 one. Rationale: a combined figure mixes `[CHECKED]` and `[ESTIMATED]` tiers,
 creating false precision; it hides which tier is failing, so a client cannot
 act on it; and no vendor has published a ground-truth validation for any
-composite in this space. "If a vendor sells you an AEO score, ask them: what is
+combined figure in this space. "If a vendor sells you an AEO score, ask them: what is
 the ground truth you validated this against?" → `FRAMEWORK.md` §Overall
 Readiness Assessment, §What We Explicitly Do NOT Score.

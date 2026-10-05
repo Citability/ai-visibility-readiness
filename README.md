@@ -17,7 +17,7 @@ sources, so it cannot disagree with what actually runs.
 
 Every check is labelled `[CHECKED]` (a deterministic HTTP/HTML probe with
 primary-source evidence) or `[ESTIMATED]` (a polled AI engine response subject
-to sampling variance). The framework never fakes a composite "AI Visibility
+to sampling variance). The framework never fakes a combined "AI Visibility
 Score" by averaging signals that measure different things.
 
 Sections are identified by string id (`section_fact_block_density`), not by
@@ -74,7 +74,7 @@ Verdict: AGENT-READY requires W1 PASS + (W2 PASS OR optional). AGENT-PARTIAL is 
 
 ## `section_fact_block_density` — Fact-Block Density + Content Extractability
 
-Scores 0–100 across five weighted checks:
+Reports a section result as points out of 100 across five weighted checks (a per-page section result, not an AVR axis):
 
 | Check | Weight | What it measures |
 |---|---|---|

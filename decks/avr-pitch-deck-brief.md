@@ -32,7 +32,7 @@
 > 3. **Three measurement axes** — Visibility (does AI know you exist?), Recommendation (does AI suggest you?), Citation (does AI link to you?). Three-column layout with a single metric per column in mono.
 > 4. **What we measure [CHECKED]** — 12-check infrastructure audit. Receipt-style list: robots.txt AI-crawler allowlist, llms.txt, schema coverage, Core Web Vitals, sitemap freshness, structured data depth. Each line stamped [CHECKED].
 > 5. **What we measure [ESTIMATED]** — 37 queries across ChatGPT, Perplexity, Claude. Confidence bands (LOW/MODERATE/HIGH by round count). Each line stamped [ESTIMATED]. Hard visual separation from slide 4 — evidence tiers never mix.
-> 6. **The 3-band verdict** — StatusBadge-style: `AI-READY` / `FOUNDATION-READY` / `NOT-READY`. One sentence under each. No fake composite score.
+> 6. **The 3-band verdict** — StatusBadge-style: `AI-READY` / `FOUNDATION-READY` / `NOT-READY`. One sentence under each. No combined figure.
 > 7. **Sample deliverable** — terminal-card screenshot of an audit report header. Shows client name, audit date, verdict band, top-3 prioritized actions. Mono-numerals throughout.
 > 8. **Case study** — chudi.dev went from infra-gap to AI-READY (9/9) using this methodology. DA 5 outscores DA 99 sites on AI infrastructure. Single metric hero in mono.
 > 9. **Pricing tiers** — 4-row table: Free Scan ($0) · Quick Report ($X) · Full Audit + Strategy Call ($XX) · Implementation Sprint ($XXX). Mono for every dollar amount.
@@ -52,7 +52,7 @@ From [claude-ai-design](~/.claude/codex/nodes/claude-ai-design.md) constraint gu
 - [ ] **FadeInSection only** — any other motion rejected
 - [ ] **Mono-numerals** — every numeral in JetBrains Mono, `tabular-nums`
 - [ ] **[CHECKED] and [ESTIMATED] never mix on the same slide**
-- [ ] **No fake composite score** — the audit is explicitly not a single 0-100 number
+- [ ] **No combined figure** — the audit never merges its checks into one figure
 - [ ] **Editorial > marketing** — no hero CTAs screaming "BOOK NOW", no emoji
 
 If the first generation violates ≥2 guardrails, re-prompt with the specific violation called out. Do not "fix" in Figma after export — the deck is a sandbox output; regenerate until brand-lock holds.

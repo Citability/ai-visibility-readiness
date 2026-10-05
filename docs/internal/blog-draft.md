@@ -59,7 +59,7 @@ The AI Visibility Readiness (AVR) framework splits every check into two tiers:
 
 **[ESTIMATED]:** Measurable in a point-in-time sample, but not reproducible at scale. Results vary by session. We label confidence explicitly: HIGH, MODERATE, or LOW.
 
-We do not combine these tiers into a single score. A composite number would mix facts with estimates, creating false precision. Instead, the framework produces three independent verdicts.
+We do not merge these tiers into one figure. A combined number would mix facts with estimates, creating false precision. Instead, the framework produces three independent verdicts.
 
 ### Section 1: SEO Foundation (6 checks, all CHECKED)
 

@@ -1,21 +1,21 @@
 ============================================================
 WIKIDATA Q-ITEM DRAFT 2 OF 3
-Label: AVR Score
+Label: AVR axis scores
 Submission URL: https://www.wikidata.org/wiki/Special:NewItem
 DO NOT auto-submit. Operator paste-only.
 DEPENDS ON: Draft 01 (AI Visibility Readiness Framework) accepted first.
 ============================================================
 
 LABELS
-  en: AVR Score
+  en: AVR axis scores
 
 DESCRIPTIONS
-  en: 0-to-100 composite scoring metric defined by the AI Visibility Readiness Framework, combining Visibility, Recommendability, and Citability components from per-query AI-engine response receipts
+  en: set of three separate percent rates (Visibility, Recommendability, Citability) defined by the AI Visibility Readiness Framework, each computed from per-query AI-engine response receipts and reported on its own
 
 ALIASES (en)
   AI Visibility Readiness Score
   AIVR Score
-  AVR composite score
+  AVR per-axis rates
 
 STATEMENTS
 ----------------------------------------
@@ -41,7 +41,7 @@ P856 official website  -->  https://chudi.dev/framework
 
 VALUE DEFINITION (for description / talk page; Wikidata has no direct property)
 ----------------------------------------
-  Range:       0 to 100 (linear)
+  Range:       percent, per axis (each axis is reported on its own)
   Composition: V (Visibility) + R (Recommendability) + C (Citability)
   Spec:        https://chudi.dev/framework
 
@@ -51,7 +51,7 @@ PRE-SUBMIT CHECKLIST
 [ ] WAIT GATE: Framework Q-item (draft 01) exists AND >14 days no deletion nomination
 [ ] Fill P361 part-of value with Framework Q-ID
 [ ] Pick ONE primary P31 from {Q1907075, Q174728, Q4373292}; default Q1907075 (metric)
-[ ] Check Wikidata for existing 'AVR Score' label collision; disambiguate if needed
+[ ] Check Wikidata for existing 'AVR axis scores' label collision; disambiguate if needed
 
 NOTABILITY RISK: MEDIUM
   Criterion 3 (structural need) applies via the P361 anchor to the Framework Q-item.

@@ -5,7 +5,7 @@
 | Q-item | Notability criterion satisfied? | Risk of deletion nomination | Recommendation |
 |---|---|---|---|
 | AI Visibility Readiness Framework | Criterion 2 (clearly identifiable conceptual entity) IF backed by >=2 reliable independent sources | MEDIUM-HIGH | Submit ONLY after first independent third-party coverage lands (currently 1 source: FCC guest post by author himself, which is NOT independent) |
-| AVR Score | Criterion 3 (structural need; supports Framework item's statements) IF Framework item is accepted | MEDIUM | Submit AFTER Framework Q-item is accepted; depends on it |
+| AVR axis scores | Criterion 3 (structural need; supports Framework item's statements) IF Framework item is accepted | MEDIUM | Submit AFTER Framework Q-item is accepted; depends on it |
 | calibration receipt | Criterion 3 IF citability.dev is referenced from accepted Q-items elsewhere | HIGH | DEFER, concept is too new, only one source (citability.dev/docs), high deletion risk |
 
 ## Why the risk
@@ -25,8 +25,8 @@ Concretely, a Wikidata patroller seeing the Framework Q-item with sources [chudi
 ## Suggested staging
 
 1. **Now (2026-05-21):** Draft the three Q-items per operator request. Drafts are operator-only; do NOT submit.
-2. **Wait gate:** Defer submission until at least ONE independent third-party source (a guest post NOT by Chudi, an academic paper, a recognized industry blog post by a different author) covers either the Framework or AVR Score by name. The deletion-nomination probability drops sharply once this exists.
-3. **Submit order:** Framework first. Wait 30 days for community review. If accepted, submit AVR Score (Criterion 3 anchors to Framework). DO NOT submit calibration receipt until the Framework + AVR Score are both stable; calibration receipt is the weakest of the three.
+2. **Wait gate:** Defer submission until at least ONE independent third-party source (a guest post NOT by Chudi, an academic paper, a recognized industry blog post by a different author) covers either the Framework or AVR axis scores by name. The deletion-nomination probability drops sharply once this exists.
+3. **Submit order:** Framework first. Wait 30 days for community review. If accepted, submit AVR axis scores (Criterion 3 anchors to Framework). DO NOT submit calibration receipt until the Framework + AVR axis scores are both stable; calibration receipt is the weakest of the three.
 
 ## What this risk assessment is and isn't
 
