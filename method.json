@@ -1,0 +1,18 @@
+{
+  "name": "AVR method, machine-readable pins",
+  "version": "v1",
+  "scope": "Binds the v1 behavior only. It records what the code does today; it does not define a new method.",
+  "tierMap": {
+    "https": 1, "robots": 1, "sitemap": 1, "canonical": 1, "meta_desc": 1, "headings": 1, "entity_authority": 1,
+    "answer_first": 2, "schema": 2, "social_sharing": 2, "freshness": 2, "llms_txt": 2
+  },
+  "vScoreAiReadyThreshold": 50,
+  "engines": {
+    "all": ["perplexity", "claude", "openai", "gemini", "you"],
+    "live": ["perplexity", "claude", "openai", "gemini"],
+    "stub": ["you"]
+  },
+  "receiptSignedFields": ["tenant", "receiptId", "runId", "query", "model", "answer", "verdict", "prevSha256", "capturedAt", "publicUrl"],
+  "receiptHash": "sha256 over JSON.stringify of the receiptSignedFields in the listed order",
+  "receiptBytes": "Receipts already signed are never rewritten. The listed field order is part of every signature."
+}
