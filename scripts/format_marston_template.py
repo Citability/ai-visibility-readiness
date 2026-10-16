@@ -588,7 +588,7 @@ def draft_analysis_and_recommendations(
     curr_audit: dict,
     prev_audit: dict | None,
     *,
-    model: str = "claude-haiku-4-5-20251001",
+    model: str = "claude-haiku-5-5",
     max_tokens: int = 800,
 ) -> Tuple[Optional[str], Optional[str]]:
     """Auto-draft the analysis paragraph and recommendations from audit deltas.
@@ -601,8 +601,8 @@ def draft_analysis_and_recommendations(
     Arguments:
       curr_audit: dict from discover_audit_files for the current week.
       prev_audit: dict from discover_audit_files for the prior week. May be None.
-      model: Claude model ID. Defaults to Haiku 4.5 (low-latency for tight
-             structured output).
+      model: Claude model ID. Defaults to Haiku 5.5 (low-latency for tight
+             structured output). Rollback: claude-sonnet-5-5.
       max_tokens: cap on model output length. 800 is generous for one
                   paragraph + 3 bullets; tightens guardrails on runaway output.
     """
@@ -626,6 +626,7 @@ def draft_analysis_and_recommendations(
         resp = client.messages.create(
             model=model,
             max_tokens=max_tokens,
+            thinking={"type": "disabled"},
             system=[
                 {
                     "type": "text",
@@ -637,6 +638,10 @@ def draft_analysis_and_recommendations(
         )
     except Exception as e:
         sys.stderr.write(f"[auto-draft] API call failed: {type(e).__name__}: {e}\n")
+        return None, None
+
+    if getattr(resp, "stop_reason", None) == "refusal":
+        sys.stderr.write("[auto-draft] model refused, falling back to placeholders\n")
         return None, None
 
     # Extract text content from the response. Haiku returns a list of content
@@ -846,8 +851,8 @@ def main():
                         help="Status emoji for header")
     parser.add_argument("--no-auto-draft", action="store_true",
                         help="Skip the Claude Haiku auto-draft and leave the analysis/next-week fields as operator-fill placeholders.")
-    parser.add_argument("--draft-model", default="claude-haiku-4-5-20251001",
-                        help="Model ID for the auto-draft call (default: claude-haiku-4-5-20251001).")
+    parser.add_argument("--draft-model", default="claude-haiku-5-5",
+                        help="Model ID for the auto-draft call (default: claude-haiku-5-5).")
     args = parser.parse_args()
 
     iso_date = args.date or datetime.now(timezone.utc).strftime("%Y-%m-%d")

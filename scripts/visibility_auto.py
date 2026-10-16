@@ -130,13 +130,17 @@ def _query_anthropic(query: str) -> str:
     """
     from anthropic import Anthropic
     client = Anthropic(timeout=90.0)
+    # Haiku 5.5 rejects temperature, so this leg is no longer temperature-pinned.
+    # Rollback: claude-sonnet-5-5.
     response = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model="claude-haiku-5-5",
         max_tokens=1024,
-        temperature=0,
+        thinking={"type": "disabled"},
         tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
         messages=[{"role": "user", "content": query}],
     )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("CLAUDE_REFUSAL")
     text = ""
     for block in response.content:
         if block.type == "text":
