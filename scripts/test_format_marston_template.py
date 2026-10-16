@@ -61,7 +61,9 @@ def _make_mock_anthropic_response():
         cache_creation_input_tokens=0,
         cache_read_input_tokens=0,
     )
-    return types.SimpleNamespace(content=[text_block], usage=usage)
+    # Leading thinking block: the parser must read text blocks by type.
+    thinking_block = types.SimpleNamespace(type="thinking", thinking="...")
+    return types.SimpleNamespace(content=[thinking_block, text_block], usage=usage, stop_reason="end_turn")
 
 
 class _MockAnthropic:
@@ -166,6 +168,16 @@ def main() -> int:
                     curr_loaded, prev_loaded
                 )
 
+    # Refusal must fall back to placeholders (None, None).
+    refusal = types.SimpleNamespace(content=[], usage=None, stop_reason="refusal")
+    with patch.dict("os.environ", {"ANTHROPIC_API_KEY": "test-fake-key"}):
+        with patch.object(fmt, "_maybe_load_dotenv", lambda *a, **kw: None):
+            with patch.object(_MockAnthropic, "__init__", lambda self, api_key: setattr(
+                    self, "messages", types.SimpleNamespace(create=lambda **kw: refusal))):
+                with patch.dict("sys.modules", {"anthropic": mock_module}):
+                    if fmt.draft_analysis_and_recommendations(curr_loaded, prev_loaded) != (None, None):
+                        failures.append("refusal did not fall back to (None, None)")
+
     if not analysis:
         failures.append("draft returned empty analysis paragraph")
     if not recs:
@@ -173,8 +185,15 @@ def main() -> int:
 
     # --- 6. Verify the captured API call ---
     call = _MockAnthropic.captured_call
-    if call.get("model") != "claude-haiku-4-5-20251001":
-        failures.append(f"model: got {call.get('model')!r}, want 'claude-haiku-4-5-20251001'")
+    if call.get("model") != "claude-haiku-5-5":
+        failures.append(f"model: got {call.get('model')!r}, want 'claude-haiku-5-5'")
+    if call.get("thinking") != {"type": "disabled"}:
+        failures.append(f"thinking: got {call.get('thinking')!r}, want disabled")
+    for k in ("temperature", "top_p", "top_k"):
+        if k in call:
+            failures.append(f"sampling param {k} must not be sent")
+    if call.get("messages", [{}])[-1].get("role") != "user":
+        failures.append("last message is not a user turn")
     if call.get("max_tokens") != 800:
         failures.append(f"max_tokens: got {call.get('max_tokens')}, want 800")
     system = call.get("system")
