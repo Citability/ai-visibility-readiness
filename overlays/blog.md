@@ -139,7 +139,7 @@ H2s should address at least 3 of the ~5 typical paraphrases.
 
 None. Blog-type-specific failures surface as Actionable Recommendations, not as
 status-verdict overrides. Rationale: the core framework's verdict rules are
-principled (SEO is downstream of visibility; composite scoring hides tiers); an
+principled (SEO is downstream of visibility; combined scoring hides tiers); an
 overlay that changed the verdict rules would mean the overlay is really a
 different framework.
 

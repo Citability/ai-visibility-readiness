@@ -11,16 +11,16 @@
     "anchors_to": "AI Visibility Readiness Framework (draft 01)"
   },
   "labels": {
-    "en": "AVR Score"
+    "en": "AVR axis scores"
   },
   "descriptions": {
-    "en": "0-to-100 composite scoring metric defined by the AI Visibility Readiness Framework, combining Visibility, Recommendability, and Citability components from per-query AI-engine response receipts"
+    "en": "set of three separate percent rates (Visibility, Recommendability, Citability) defined by the AI Visibility Readiness Framework, each computed from per-query AI-engine response receipts and reported on its own"
   },
   "aliases": {
     "en": [
       "AI Visibility Readiness Score",
       "AIVR Score",
-      "AVR composite score"
+      "AVR per-axis rates"
     ]
   },
   "statements": [
@@ -28,7 +28,7 @@
       "property": "P31",
       "label": "instance of",
       "value_qid_options": [
-        {"qid": "Q1907075", "label": "metric", "preferred": true, "note": "metric is the closest match for a 0-100 scoring rollup"},
+        {"qid": "Q1907075", "label": "metric", "preferred": true, "note": "metric is the closest match for a set of per-axis percent measures"},
         {"qid": "Q174728", "label": "rating system", "alternative": true, "note": "if metric feels too generic"},
         {"qid": "Q4373292", "label": "scoring system", "alternative": true}
       ],
@@ -38,13 +38,13 @@
       "property": "P361",
       "label": "part of",
       "value_qid_pending": "<Q-ID of AI Visibility Readiness Framework, once draft 01 is accepted>",
-      "note": "This is the structural-need anchor (Criterion 3). AVR Score is part of the AVR Framework; without the framework existing as a Q-item, this statement has no anchor."
+      "note": "This is the structural-need anchor (Criterion 3). The AVR axis scores are part of the AVR Framework; without the framework existing as a Q-item, this statement has no anchor."
     },
     {
       "property": "P856",
       "label": "official website",
       "value_url": "https://chudi.dev/framework",
-      "note": "AVR Score is defined within the framework spec at chudi.dev/framework; no separate page exists."
+      "note": "The AVR axis scores are defined within the framework spec at chudi.dev/framework; no separate page exists."
     },
     {
       "property": "P2295",
@@ -59,7 +59,7 @@
     "scale": "linear",
     "composition": "Visibility (V) + Recommendability (R) + Citability (C); see avr-naming-rule node body for the canonical formula and component definitions",
     "where_defined": "https://chudi.dev/framework (canonical spec)",
-    "note_for_wikidata": "Wikidata does not have a single property for 'metric range' or 'composite formula'. Use the description field for the 0-100 range; the formula is best documented at the official-website P856 target."
+    "note_for_wikidata": "Wikidata does not have a property for 'metric range' or 'axis definition'. Use the description field for the percent range of each axis; the definition is best documented at the official-website P856 target."
   },
   "references_per_statement": {
     "all": [
@@ -79,9 +79,9 @@
     ]
   },
   "operator_pre_submit_checklist": [
-    "WAIT GATE: AI Visibility Readiness Framework Q-item (draft 01) must be created AND remain undeleted for at least 14 days before submitting AVR Score",
+    "WAIT GATE: AI Visibility Readiness Framework Q-item (draft 01) must be created AND remain undeleted for at least 14 days before submitting AVR axis scores",
     "Once Framework Q-item exists, fill the P361 part-of value_qid with its Q-ID",
     "Pick ONE primary P31: metric (Q1907075) vs rating system (Q174728) vs scoring system (Q4373292). Default: metric.",
-    "Confirm Wikidata accepts 'AVR Score' as an English label; if a different existing Wikidata entity already holds that label, may need to disambiguate ('AVR Score (visibility metric)')"
+    "Confirm Wikidata accepts 'AVR axis scores' as an English label; if a different existing Wikidata entity already holds that label, may need to disambiguate ('AVR axis scores (visibility metric)')"
   ]
 }

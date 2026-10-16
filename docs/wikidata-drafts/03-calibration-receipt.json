@@ -4,11 +4,11 @@
     "drafted_by": "claude-code-session-76e4b4d8",
     "submission_method": "https://www.wikidata.org/wiki/Special:NewItem (operator paste)",
     "do_not_auto_submit": true,
-    "wait_gate": "submit ONLY after BOTH Framework (draft 01) and AVR Score (draft 02) are accepted AND stable for 30+ days",
-    "notability_criterion": "Criterion 3 (structural need) IF anchored to accepted Framework + AVR Score; otherwise no criterion satisfied",
+    "wait_gate": "submit ONLY after BOTH Framework (draft 01) and AVR axis scores (draft 02) are accepted AND stable for 30+ days",
+    "notability_criterion": "Criterion 3 (structural need) IF anchored to accepted Framework + AVR axis scores; otherwise no criterion satisfied",
     "risk_level": "HIGH (concept is novel, only one source, no third-party adoption)",
     "submit_order": 3,
-    "anchors_to": "AI Visibility Readiness Framework (draft 01) + AVR Score (draft 02)",
+    "anchors_to": "AI Visibility Readiness Framework (draft 01) + AVR axis scores (draft 02)",
     "OPERATOR_NOTE": "This is the riskiest of the three drafts. Pre-staged per operator request but submission is strongly discouraged until terminology adoption can be demonstrated (cite-back-tracking-spec metric shows 'calibration receipt' appears in third-party content)."
   },
   "labels": {

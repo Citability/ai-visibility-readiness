@@ -1386,7 +1386,7 @@ def generate_report(
             "**How we check:** Every check in this report is a direct technical measurement "
             "run against your live site. "
             "Infrastructure checks (Sections 1 and 2) test crawlability, schema, indexing status, "
-            "and AI crawler permissions. These checks are objective and re-verifiable - "
+            "and AI crawler permissions. These checks are objective and repeatable - "
             "your web provider can confirm each finding independently.",
             "",
         ])

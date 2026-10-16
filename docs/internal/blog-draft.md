@@ -55,13 +55,13 @@ I needed an audit framework I could trust. One that would tell me what was real 
 
 The AI Visibility Readiness (AVR) framework splits every check into two tiers:
 
-**[VERIFIABLE]:** Objective, reproducible, backed by a free API or CLI tool. Anyone can run this check and get the same result.
+**[CHECKED]:** Objective, reproducible, backed by a free API or CLI tool. Anyone can run this check and get the same result.
 
-**[BEST-EFFORT]:** Measurable in a point-in-time sample, but not reproducible at scale. Results vary by session. We label confidence explicitly: HIGH, MODERATE, or LOW.
+**[ESTIMATED]:** Measurable in a point-in-time sample, but not reproducible at scale. Results vary by session. We label confidence explicitly: HIGH, MODERATE, or LOW.
 
-We do not combine these tiers into a single score. A composite number would mix facts with estimates, creating false precision. Instead, the framework produces three independent verdicts.
+We do not merge these tiers into one figure. A combined number would mix facts with estimates, creating false precision. Instead, the framework produces three independent verdicts.
 
-### Section 1: SEO Foundation (6 checks, all VERIFIABLE)
+### Section 1: SEO Foundation (6 checks, all CHECKED)
 
 Core Web Vitals. Technical crawlability. Schema markup validation. Mobile friendliness. Page speed. Content indexability.
 
@@ -69,7 +69,7 @@ Every check has a data source (Lighthouse, GSC, HTTP requests), exact commands t
 
 If this section fails, stop. Do not invest in AI optimization. Fix your search foundation first.
 
-### Section 2: AI Infrastructure Readiness (6 checks, all VERIFIABLE)
+### Section 2: AI Infrastructure Readiness (6 checks, all CHECKED)
 
 llms.txt presence and validity. AI crawler access directives. Structured data depth across your sitemap. Content structure quality (heading hierarchy, passage-level answers). Machine-readable content ratio. Semantic HTML usage.
 
@@ -77,7 +77,7 @@ These checks measure whether you have removed the barriers to AI citation. They 
 
 A site with PASS on all 12 checks in Sections 1 and 2 is AI-READY. It means: "We have done everything within our control. The rest depends on content quality, domain authority, and time."
 
-### Section 3: Citation Monitoring (3 checks, all BEST-EFFORT)
+### Section 3: Citation Monitoring (3 checks, all ESTIMATED)
 
 Query-based citation testing across ChatGPT, Perplexity, and Google AI Overviews. Brand mention detection. Retrieval quality assessment.
 
@@ -113,7 +113,7 @@ Three sites, three different statuses, and every check was reproducible. No vend
 The framework is open. The scripts are Python, the data sources are free, and the methodology is documented. Every check lists the exact command, the pass/fail threshold, and why it matters.
 
 If you are evaluating AEO tools, ask them three questions:
-1. Which of your metrics are verifiable vs. estimated?
+1. Which of your metrics are checked vs. estimated?
 2. What ground truth did you validate your AI scores against?
 3. Can I reproduce your results independently?
 
@@ -129,7 +129,7 @@ AI visibility measurement will follow the same path. Somebody will define the st
 
 ## What I Would Tell Past Me
 
-Do not build the AI visibility layer until the search foundation exists. Do not trust any metric without understanding its evidence tier. Do not combine verifiable data with best-effort estimates into a single score.
+Do not build the AI visibility layer until the search foundation exists. Do not trust any metric without understanding its evidence tier. Do not combine checked data with estimates into one figure.
 
 The 106 hours I spent on AEO infrastructure were not wasted. They taught me what is real and what is marketing in a field that is still being defined. The framework that came out of that failure is more valuable than any "AEO Score" I could buy.
 
