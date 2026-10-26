@@ -563,7 +563,7 @@ def render_html(md_info: dict, siblings: dict, seo: dict, ai: dict, citations: d
     {len([c for c in all_checks if c.get('verdict') == 'PARTIAL'])} partial,
     {len([c for c in all_checks if c.get('verdict') == 'FAIL'])} failing,
     {len([c for c in all_checks if c.get('verdict') == 'SKIPPED'])} not tested.
-    Every check is VERIFIABLE — reproducible from raw HTML/HTTP, no judgment call involved.
+    Every check here is [CHECKED]: reproducible from raw HTML/HTTP, no judgment call involved.
   </p>
   <table class="checks">
     <thead><tr><th>Check</th><th style="width:110pt">Status</th></tr></thead>
@@ -593,7 +593,7 @@ def render_html(md_info: dict, siblings: dict, seo: dict, ai: dict, citations: d
   </ul>
 
   <div class="footer">
-    <div><b>Methodology.</b> Every check is labeled [VERIFIABLE] or [BEST-EFFORT]. We do not combine these tiers into a single composite score — that would hide which tier is failing. Citation and visibility measurements are point-in-time samples with explicit 95% confidence intervals. Re-run monthly to track trends.</div>
+    <div><b>Methodology.</b> Technical checks are [CHECKED]: anyone can repeat them against your live site and get the same result. Citation and visibility measurements are [ESTIMATED]: point-in-time samples with explicit 95% confidence intervals. We keep the two apart and never merge them into an overall grade, because that would hide which part is failing. Re-run monthly to track trends.</div>
     <div style="margin-top:6pt">Framework: AVR v1.0.0 · Generated {datetime.now().strftime('%B %d, %Y')} · Prepared by Chudi Nnorukam</div>
   </div>
 

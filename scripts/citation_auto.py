@@ -297,14 +297,20 @@ def query_anthropic(query: str, target_domain: str) -> dict:
         from anthropic import Anthropic
         client = Anthropic(timeout=90.0)
 
+        # Haiku 5.5 rejects temperature, so this leg is no longer temperature-pinned
+        # (deviation from ai-citation-measurement-methodology Step 4). Rollback: claude-sonnet-5-5.
+        # No thinking param: forced tool_choice already returns no thinking.
         response = client.messages.create(
-            model="claude-haiku-4-5-20251001",
+            model="claude-haiku-5-5",
             max_tokens=1024,
-            temperature=0,
             tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
             tool_choice={"type": "tool", "name": "web_search"},
             messages=[{"role": "user", "content": query}],
         )
+        if response.stop_reason == "refusal":
+            category = getattr(getattr(response, "stop_details", None), "category", None) or "unknown"
+            return {"platform": "Claude", "query": query, "status": "ERROR",
+                    "error": f"CLAUDE_REFUSAL: {category}"}
 
         text_cited_urls: list[str] = []      # URLs the model explicitly cited inline
         search_result_urls: list[str] = []   # URLs from search results (saw but may not have cited)
@@ -586,11 +592,13 @@ def generate_fan_out_panel(
         f"with exactly {n} sub_queries, each phrased as a natural user query. No commentary."
     )
     resp = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model="claude-haiku-5-5",  # rollback: claude-sonnet-5-5
         max_tokens=1024,
-        temperature=0,
+        thinking={"type": "disabled"},
         messages=[{"role": "user", "content": instruction}],
     )
+    if resp.stop_reason == "refusal":
+        raise ValueError("fan-out generation refused by model")
     text = "".join(b.text for b in resp.content if b.type == "text")
     # Model may wrap the JSON in prose/fences — slice to the outermost braces.
     start, end = text.find("{"), text.rfind("}")

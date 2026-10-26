@@ -21,8 +21,8 @@ A transparent, tiered audit methodology for measuring website readiness for both
 
 Every check in this framework is labeled with its evidence tier:
 
-- **[VERIFIABLE]**: Objective, reproducible, backed by a free API or CLI tool. Anyone can run this check and get the same result.
-- **[BEST-EFFORT]**: Measurable in a point-in-time sample, but not reproducible at scale. Results vary by session, query phrasing, and platform state. We label confidence explicitly.
+- **[CHECKED]**: Objective, reproducible, backed by a free API or CLI tool. Anyone can run this check and get the same result.
+- **[ESTIMATED]**: Measurable in a point-in-time sample, but not reproducible at scale. Results vary by session, query phrasing, and platform state. We label confidence explicitly.
 
 We do not invent scores for things we cannot measure. If a metric has no ground truth, we say so.
 
@@ -36,7 +36,7 @@ Canonical definitions for every term used in this framework live in [`GLOSSARY.m
 
 These checks measure the baseline that AI search systems depend on. AI search engines use web search results as their retrieval source. If traditional search cannot find you, AI search never sees you.
 
-### Check 1.1: Core Web Vitals [VERIFIABLE]
+### Check 1.1: Core Web Vitals [CHECKED]
 
 **What it measures:** Real-user loading experience: Largest Contentful Paint (LCP), Cumulative Layout Shift (CLS), and Interaction to Next Paint (INP).
 
@@ -60,7 +60,7 @@ lighthouse <URL> --output json --only-categories=performance --chrome-flags="--h
 
 ---
 
-### Check 1.2: Technical Crawlability [VERIFIABLE]
+### Check 1.2: Technical Crawlability [CHECKED]
 
 **What it measures:** Whether search engine and AI crawlers can discover and access your pages.
 
@@ -92,7 +92,7 @@ curl -sI http://<domain> | grep -i location
 
 ---
 
-### Check 1.3: Schema Markup Validation [VERIFIABLE]
+### Check 1.3: Schema Markup Validation [CHECKED]
 
 **What it measures:** Whether structured data (JSON-LD, Microdata, RDFa) is present, valid, and covers key content types.
 
@@ -127,7 +127,7 @@ for b in blocks:
 
 ---
 
-### Check 1.4: Mobile Friendliness [VERIFIABLE] [SPEC ONLY, NOT IMPLEMENTED]
+### Check 1.4: Mobile Friendliness [CHECKED] [SPEC ONLY, NOT IMPLEMENTED]
 
 **Status:** specified here, never written. No script in `scripts/` runs it, so it
 is absent from [CHECKS.md](./CHECKS.md) and no audit may report a result for it.
@@ -157,7 +157,7 @@ lighthouse <URL> --output json --form-factor mobile --only-categories=accessibil
 
 ---
 
-### Check 1.5: Page Speed and Resource Efficiency [VERIFIABLE]
+### Check 1.5: Page Speed and Resource Efficiency [CHECKED]
 
 **What it measures:** Total page weight, number of requests, and time to interactive.
 
@@ -182,7 +182,7 @@ lighthouse <URL> --output json --only-categories=performance --chrome-flags="--h
 
 ---
 
-### Check 1.6: Content Indexability [VERIFIABLE]
+### Check 1.6: Content Indexability [CHECKED]
 
 **What it measures:** Whether the primary content is in the HTML source (not hidden behind JavaScript rendering) and is indexable.
 
@@ -225,7 +225,7 @@ These checks measure whether your site has the specific signals and configuratio
 
 Including unproven signals would undermine the framework's evidence-tiering principle. If adoption of llms.txt crosses the threshold of confirmed crawler support from a major platform, it will be added as Check 2.6 at that time.
 
-### Check 2.1: AI Crawler Access Directives [VERIFIABLE]
+### Check 2.1: AI Crawler Access Directives [CHECKED]
 
 **What it measures:** Whether robots.txt explicitly addresses AI-specific crawlers.
 
@@ -260,7 +260,7 @@ curl -s <URL>/robots.txt | grep -iE 'GPTBot|ClaudeBot|PerplexityBot|ChatGPT-User
 
 ---
 
-### Check 2.2: Structured Data Depth [VERIFIABLE]
+### Check 2.2: Structured Data Depth [CHECKED]
 
 **What it measures:** How many schema.org types are implemented and what percentage of pages have structured data.
 
@@ -291,7 +291,7 @@ done < /tmp/pages.txt
 
 ---
 
-### Check 2.3: Content Structure Quality [VERIFIABLE]
+### Check 2.3: Content Structure Quality [CHECKED]
 
 **What it measures:** Whether page content follows a clear heading hierarchy with extractable answer passages.
 
@@ -324,7 +324,7 @@ for tag, text in headings:
 
 ---
 
-### Check 2.4: Machine-Readable Content Ratio [VERIFIABLE]
+### Check 2.4: Machine-Readable Content Ratio [CHECKED]
 
 **What it measures:** The ratio of meaningful text content to HTML/CSS/JS boilerplate.
 
@@ -361,7 +361,7 @@ print(f'Content ratio: {ratio:.1%}')
 
 ---
 
-### Check 2.5: Semantic HTML and Accessibility [VERIFIABLE]
+### Check 2.5: Semantic HTML and Accessibility [CHECKED]
 
 **What it measures:** Whether the page uses semantic HTML elements that help machines understand content structure.
 
@@ -406,7 +406,7 @@ for el, count in elements.items():
 
 These checks measure whether AI search systems are actually citing your content. Unlike Sections 1 and 2, these are point-in-time observations with inherent variability. We label confidence explicitly.
 
-### Check 3.1: Query-Based Citation Test [BEST-EFFORT]
+### Check 3.1: Query-Based Citation Test [ESTIMATED]
 
 **What it measures:** Whether your site appears in AI-generated responses for queries relevant to your content.
 
@@ -465,7 +465,7 @@ Wilson is preferred over normal-approximation intervals because citation rates c
 
 ---
 
-### Check 3.2: Brand Mention Detection [BEST-EFFORT]
+### Check 3.2: Brand Mention Detection [ESTIMATED]
 
 **What it measures:** Whether AI systems mention your brand, product, or domain when asked directly.
 
@@ -493,7 +493,7 @@ Wilson is preferred over normal-approximation intervals because citation rates c
 
 ---
 
-### Check 3.3: Retrieval Quality Assessment [BEST-EFFORT] [MANUAL, NO SCRIPT]
+### Check 3.3: Retrieval Quality Assessment [ESTIMATED] [MANUAL, NO SCRIPT]
 
 **Status:** an analyst reads the responses and scores them by hand. Nothing in
 `scripts/` automates it, so it does not appear in [CHECKS.md](./CHECKS.md). A
@@ -528,7 +528,7 @@ Each section receives an independent verdict:
 
 ### Overall Readiness Assessment
 
-We do NOT combine these into a single number. A composite score would mix verifiable metrics with best-effort observations, creating false precision.
+We do NOT merge these into one figure. A combined score would mix checked metrics with estimated observations, creating false precision.
 
 Instead, the overall assessment is a status:
 

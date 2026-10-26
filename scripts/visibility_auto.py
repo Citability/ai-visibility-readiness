@@ -27,6 +27,7 @@ SECTION_NAME = "AI Visibility (live LLM polling)"
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -130,13 +131,17 @@ def _query_anthropic(query: str) -> str:
     """
     from anthropic import Anthropic
     client = Anthropic(timeout=90.0)
+    # Haiku 5.5 rejects temperature, so this leg is no longer temperature-pinned.
+    # Rollback: claude-sonnet-5-5.
     response = client.messages.create(
-        model="claude-haiku-4-5-20251001",
+        model="claude-haiku-5-5",
         max_tokens=1024,
-        temperature=0,
+        thinking={"type": "disabled"},
         tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
         messages=[{"role": "user", "content": query}],
     )
+    if response.stop_reason == "refusal":
+        raise RuntimeError("CLAUDE_REFUSAL")
     text = ""
     for block in response.content:
         if block.type == "text":
@@ -218,12 +223,53 @@ def _brand_mentioned(text: str, brand_name: str) -> bool:
     """
     if not brand_name:
         return False
-    canonical = "".join(c for c in brand_name.lower() if c.isalnum())
-    text_canonical = "".join(c for c in text.lower() if c.isalnum())
-    if canonical and canonical in text_canonical:
+    # "&" and "and" are the same name: "Otto & Sons" is "Otto and Sons".
+    squash = lambda t: "".join(c for c in t.lower().replace("&", "and") if c.isalnum())
+    canonical = squash(brand_name)
+    if canonical and canonical in squash(text):
         return True
     # Also match the literal lowercased brand name (preserves word boundaries)
     return brand_name.lower() in text.lower()
+
+
+# An answer to "What is <brand>?" always contains the brand, so a mention alone
+# proves nothing. These phrases mean the model is saying it does not know.
+# Checked only in the opening of the answer, and only when the question named
+# the brand. Conservative: "I could not find their pricing, but X is ..." reads
+# as UNKNOWN, which undercounts rather than inventing recognition.
+_DISCLAIM = re.compile(
+    r"not familiar with|i'?m not aware of|i am not aware of"
+    r"|(?:don'?t|do not|doesn'?t|does not) (?:show|contain|have|appear|seem|provide|mention)[^.]{0,40}"
+    r"(?:information|results|specific|website|record|detail)"
+    r"|(?:couldn'?t|could not|wasn'?t able to|was not able to|unable to) find"
+    r"|no (?:widely )?(?:recognized|known|specific|reliable|public) (?:information|company|entity|organization|record)"
+    r"|not publicly known|(?:isn'?t|is not) a (?:standard|widely|well-known)"
+    r"|(?:may|might) be a typo|likely (?:a )?typo|misspelling",
+    re.I,
+)
+_DISCLAIM_WINDOW = 600
+
+
+def _disclaims(text: str) -> bool:
+    return bool(_DISCLAIM.search(text[:_DISCLAIM_WINDOW]))
+
+
+def _fact_found(text: str, fact: str) -> bool:
+    """One word must match as a whole word ("GEO" is not "geography"); a
+    phrase must start on a word boundary ("cold call" matches "cold callers").
+    Hyphens and other punctuation count as spaces ("cold-calling")."""
+    norm = lambda t: " ".join(re.sub(r"[^a-z0-9]+", " ", t.lower()).split())
+    f = re.escape(norm(fact))
+    if not f:
+        return False
+    pattern = rf"\b{f}s?\b" if " " not in f else rf"\b{f}"
+    return bool(re.search(pattern, norm(text)))
+
+
+def _names_entity(text: str, domain: str, brand_name: str, owner_name: str | None) -> bool:
+    domain_clean = domain.replace("https://", "").replace("http://", "").rstrip("/").lower()
+    return (domain_clean in text.lower() or _brand_mentioned(text, brand_name)
+            or (bool(owner_name) and _brand_mentioned(text, owner_name)))
 
 
 def check_brand_recognition(
@@ -231,11 +277,17 @@ def check_brand_recognition(
     domain: str,
     brand_name: str,
     owner_name: str | None = None,
+    facts: list[str] | None = None,
+    prompted: bool = False,
 ) -> dict:
     """Check if the response shows brand recognition.
 
-    Three signals: domain mention, brand mention (space-tolerant), owner mention.
-    Levels: KNOWN (2+ signals) / PARTIALLY_KNOWN (1) / UNKNOWN (0).
+    Three mention signals: domain, brand (space-tolerant), owner.
+    Levels: KNOWN (2+ signals) / PARTIALLY_KNOWN (1) / UNKNOWN (0), plus
+    MISDESCRIBED when the brand is named but none of `facts` appears.
+    When `prompted` (the question named the brand), an answer that says it
+    does not know is UNKNOWN however often it repeats the name.
+    described_accurately is None when no facts were given: unchecked, not true.
     """
     text_lower = response_text.lower()
     domain_clean = domain.replace("https://", "").replace("http://", "").rstrip("/").lower()
@@ -244,17 +296,22 @@ def check_brand_recognition(
         "domain_mentioned": domain_clean in text_lower,
         "brand_mentioned": _brand_mentioned(response_text, brand_name),
         "owner_mentioned": _brand_mentioned(response_text, owner_name) if owner_name else False,
-        "described_accurately": False,  # requires manual review
+        "described_accurately": None,
+        "disclaimed": prompted and _disclaims(response_text),
     }
 
     mention_count = sum([signals["domain_mentioned"], signals["brand_mentioned"], signals["owner_mentioned"]])
+    if facts and mention_count:
+        signals["described_accurately"] = any(_fact_found(response_text, f) for f in facts)
 
-    if mention_count >= 2:
-        level = "KNOWN"
-    elif mention_count == 1:
-        level = "PARTIALLY_KNOWN"
-    else:
+    if mention_count == 0 or signals["disclaimed"]:
         level = "UNKNOWN"
+    elif signals["described_accurately"] is False and prompted:
+        level = "MISDESCRIBED"
+    elif mention_count >= 2:
+        level = "KNOWN"
+    else:
+        level = "PARTIALLY_KNOWN"
 
     return {"signals": signals, "level": level, "mention_count": mention_count}
 
@@ -410,14 +467,108 @@ def check_recommendation(
     }
 
 
+def _named(text: str, name: str) -> bool:
+    """Whole-word, case-insensitive name match. Used for competitors, where
+    _brand_mentioned's squashed-substring match would find "CIENCE" inside
+    "science"."""
+    if not name or not name.strip():
+        return False
+    return bool(re.search(rf"(?<![a-z0-9]){re.escape(name.strip().lower())}(?![a-z0-9])", text.lower()))
+
+
+def score_response(
+    response_text: str,
+    query: str,
+    category: str,
+    *,
+    domain: str,
+    brand: str,
+    owner: str | None = None,
+    facts: list[str] | None = None,
+    concepts: list[str] | None = None,
+    products: list[str] | None = None,
+    competitors: list[str] | None = None,
+    signal: str | None = None,
+) -> dict:
+    """Score one answer against the question that produced it.
+
+    Anything the question already named (the brand, a product, a concept, a
+    competitor) is an echo and earns nothing: asked "Is ThruLead cold calling
+    worth using?", an answer that repeats "ThruLead cold calling" has shown
+    no knowledge. Visible means:
+      brand_recognition questions: the model knows the brand (KNOWN or
+        PARTIALLY_KNOWN), not merely repeats it, and does not misdescribe it.
+      every other question: the model brings the brand up on its own, or
+        recommends it, or uses its coined concepts unprompted.
+    Owner questions ("Who runs X?") answer with people, so `facts` about
+    what the business does are not applied to them.
+    """
+    prompted = _names_entity(query, domain, brand, owner)
+    check_facts = None if signal == "owner_recognition" else facts
+    brand_check = check_brand_recognition(response_text, domain, brand, owner, check_facts, prompted)
+
+    fresh_concepts = [c for c in (concepts or []) if not _concept_match(query, c)]
+    concept_check = check_concept_attribution(response_text, fresh_concepts)
+    concept_check["concepts_echoed"] = [c for c in (concepts or []) if c not in fresh_concepts]
+
+    fresh_products = [p for p in (products or []) if p.lower() not in query.lower()]
+    rec_check = check_recommendation(response_text, domain, brand, fresh_products)
+    if prompted:
+        # The user asked about the brand by name; any "recommendation" is an echo.
+        rec_check = {"recommended": False, "recommended_as": [],
+                     "suppressed": "brand named in the question"}
+
+    named_unprompted = not prompted and _names_entity(response_text, domain, brand, owner)
+    competitors_named = [c for c in (competitors or [])
+                         if not _named(query, c) and _named(response_text, c)]
+
+    if category == "brand_recognition":
+        visible = brand_check["level"] in ("KNOWN", "PARTIALLY_KNOWN")
+    else:
+        visible = (named_unprompted or rec_check["recommended"]
+                   or concept_check["concept_ratio"] > 0.3)
+
+    return {
+        "visible": visible,
+        "prompted": prompted,
+        "brand_named_unprompted": named_unprompted,
+        "competitors_named": competitors_named,
+        "brand_recognition": brand_check,
+        "concept_attribution": concept_check,
+        "recommendation": rec_check,
+    }
+
+
 def generate_visibility_queries(
     domain: str,
     brand_name: str,
     owner_name: str | None = None,
     topics: list[str] | None = None,
     products: list[str] | None = None,
+    *,
+    vertical: str = "publisher",
+    services: list[str] | None = None,
+    location: str | None = None,
+    competitors: list[str] | None = None,
 ) -> list[dict]:
-    """Generate queries for visibility testing across 3 signal categories."""
+    """Generate queries for visibility testing across 3 signal categories.
+
+    vertical="publisher" (default) asks the questions a reader asks ("Who
+    writes about X?"). "local" and "b2b" ask the questions a buyer asks
+    ("Who are the best roofers in Reno?"), which is where a business that
+    sells a service gets chosen or skipped. Product questions name the
+    product, so they test recognition, not recommendation.
+    """
+    if vertical in ("local", "b2b"):
+        if not services:
+            raise ValueError(f"--vertical {vertical} needs --services (what the business sells)")
+        if vertical == "local" and not location:
+            raise ValueError("--vertical local needs --location (city, state)")
+        return _buyer_queries(domain, brand_name, owner_name, products, vertical,
+                              services, location, competitors)
+    if vertical != "publisher":
+        raise ValueError(f"unknown vertical {vertical!r}; use publisher, local or b2b")
+
     queries = []
 
     # Category 1: Brand Recognition (10 queries)
@@ -474,12 +625,64 @@ def generate_visibility_queries(
         for i, product in enumerate(products[:2]):
             queries.append({
                 "id": 28 + i,
-                "category": "recommendation",
+                "category": "brand_recognition",
                 "query": f"Is {product} worth using?",
-                "signal": "product_recommendation",
+                "signal": "product_recognition",
             })
+    for i, comp in enumerate((competitors or [])[:3]):
+        queries.append({
+            "id": 30 + i,
+            "category": "recommendation",
+            "query": f"What are the top alternatives to {comp}?",
+            "signal": "competitor_alternative",
+        })
 
     return queries
+
+
+def _brand_queries(domain: str, brand_name: str, owner_name: str | None) -> list[tuple]:
+    rows = [
+        (f"What is {domain}?", "direct_ask"),
+        (f"Tell me about {brand_name}", "direct_ask"),
+        (f"What does {brand_name} do?", "direct_ask"),
+    ]
+    if owner_name:
+        rows += [(f"Who is {owner_name}?", "owner_recognition"),
+                 (f"What has {owner_name} built?", "owner_recognition")]
+    else:
+        rows += [(f"Who created {domain}?", "owner_recognition"),
+                 (f"Who runs {brand_name}?", "owner_recognition")]
+    return [("brand_recognition", q, sig) for q, sig in rows]
+
+
+def _buyer_queries(domain, brand_name, owner_name, products, vertical,
+                   services, location, competitors) -> list[dict]:
+    """Questions a buyer types when choosing a provider. None names the brand
+    outside the brand_recognition block, so any mention is earned. Local
+    services read best in the plural ("general contractors")."""
+    rows = _brand_queries(domain, brand_name, owner_name)
+    rows += [("brand_recognition", f"Is {p} worth using?", "product_recognition")
+             for p in (products or [])[:2]]
+    for s in services[:3]:
+        if vertical == "local":
+            rows += [
+                ("recommendation", f"Who are the best {s} in {location}?", "local_best"),
+                ("recommendation", f"Can you recommend {s} near {location}?", "local_recommend"),
+                ("recommendation", f"Which {s} in {location} have the best reviews?", "local_reviews"),
+                ("concept_attribution", f"How much do {s} charge in {location}?", "local_cost"),
+                ("concept_attribution", f"What should I look for when hiring {s} in {location}?", "local_criteria"),
+            ]
+        else:
+            rows += [
+                ("recommendation", f"What are the best {s} companies?", "b2b_best"),
+                ("recommendation", f"Which {s} providers would you recommend for a B2B company?", "b2b_recommend"),
+                ("concept_attribution", f"How do I choose a {s} provider?", "b2b_criteria"),
+                ("concept_attribution", f"How much does {s} cost?", "b2b_cost"),
+            ]
+    rows += [("recommendation", f"What are the top alternatives to {c}?", "competitor_alternative")
+             for c in (competitors or [])[:3]]
+    return [{"id": i, "category": cat, "query": q, "signal": sig}
+            for i, (cat, q, sig) in enumerate(rows, start=1)]
 
 
 def run_visibility_test(
@@ -491,6 +694,13 @@ def run_visibility_test(
     key_concepts: list[str] | None = None,
     output_dir: str = ".",
     platforms: list[str] | None = None,
+    *,
+    vertical: str = "publisher",
+    services: list[str] | None = None,
+    location: str | None = None,
+    competitors: list[str] | None = None,
+    facts: list[str] | None = None,
+    runs: int = 1,
 ) -> dict:
     """Run AI visibility test across available platforms.
 
@@ -503,6 +713,13 @@ def run_visibility_test(
         key_concepts: Unique concepts/terminology from the brand
         output_dir: Where to save results
         platforms: Which platforms to test
+        vertical: publisher (default), local or b2b; picks the question set
+        services: What the business sells (required for local and b2b)
+        location: City and state (required for local)
+        competitors: Competitor names, for share of voice and alternatives
+        facts: Words a correct description must contain; without them
+            accuracy is unchecked and a wrong description can score KNOWN
+        runs: Repeat the whole set N times; answers vary run to run
 
     Returns:
         Visibility results dict
@@ -512,25 +729,19 @@ def run_visibility_test(
 
     domain = target_url.replace("https://", "").replace("http://", "").split("/")[0]
 
-    # Argument fallback: when --concepts or --products are not provided,
-    # fall back to --topics so concept_attribution and recommendation
-    # checks have something to match against. Without this, those checks
-    # silently return 0/N across all queries even when responses are well-
-    # formed. See citability-skill-evolution-2026-05-20-case-study.
-    effective_concepts = key_concepts if key_concepts else (topics or [])
-    effective_products = products if products else (topics or [])
-    if not key_concepts and effective_concepts:
-        print(f"NOTE: --concepts not provided; using --topics as fallback for "
-              f"concept_attribution checks: {effective_concepts}")
-    if not products and effective_products:
-        print(f"NOTE: --products not provided; using --topics as fallback for "
-              f"recommendation checks: {effective_products}")
-    if not effective_concepts:
-        print("WARN: no --concepts or --topics; concept_attribution signal "
-              "will return 0/N (no match list). Pass --topics or --concepts.")
-    if not effective_products:
-        print("WARN: no --products or --topics; recommendation signal will "
-              "rely on brand-name patterns only. Pass --topics or --products.")
+    # No fallback from --topics: a topic used as its own concept or product
+    # matches every answer to a question built from that topic (scorer v1
+    # marked 100% of answers visible this way on 2026-10-26).
+    effective_concepts = key_concepts or []
+    effective_products = products or []
+    if not facts:
+        print("WARN: no --facts; description accuracy is UNCHECKED. A wrong "
+              "description of the brand will still count as recognition.")
+    runs = max(1, int(runs))
+
+    queries = generate_visibility_queries(
+        domain, brand_name, owner_name, topics, products, vertical=vertical,
+        services=services, location=location, competitors=competitors)
 
     available = _check_keys()
 
@@ -551,16 +762,16 @@ def run_visibility_test(
     print(f"  Date: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
     print(f"{'='*60}\n")
 
-    queries = generate_visibility_queries(domain, brand_name, owner_name, topics, products)
-    total_tests = len(queries) * len(active)
-    print(f"Running {len(queries)} queries x {len(active)} platforms = {total_tests} tests\n")
+    total_tests = len(queries) * len(active) * runs
+    print(f"Running {len(queries)} queries x {len(active)} platforms x {runs} run(s) = {total_tests} tests\n")
 
     # Build the task list in q-major, platform-minor order so the assembled
     # all_results is byte-identical to the prior serial ordering.
-    tasks = []  # (idx, q, platform_key)
-    for q in queries:
-        for platform_key in active:
-            tasks.append((len(tasks), q, platform_key))
+    tasks = []  # (idx, q, platform_key, run)
+    for run in range(1, runs + 1):
+        for q in queries:
+            for platform_key in active:
+                tasks.append((len(tasks), q, platform_key, run))
 
     results_by_idx = [None] * len(tasks)
     per_platform = {p: Semaphore(PER_PLATFORM_CONCURRENCY) for p in active}
@@ -568,7 +779,7 @@ def run_visibility_test(
     progress_lock = Lock()
 
     def _run_task(task):
-        tidx, q, platform_key = task
+        tidx, q, platform_key, run = task
         func = QUERY_FUNCTIONS[platform_key]
         platform_name = PLATFORM_NAMES[platform_key]
 
@@ -586,6 +797,7 @@ def run_visibility_test(
                 "signal": q["signal"],
                 "platform": platform_name,
                 "query": q["query"],
+                "run": run,
                 "visible": False,
                 "error": err,
             }
@@ -594,11 +806,13 @@ def run_visibility_test(
             # Run all three checks on every response. Each is a pure function of
             # the response text + this query's params, so concurrency cannot
             # change any individual result (metric invariance).
-            brand_check = check_brand_recognition(response_text, target_url, brand_name, owner_name)
-            concept_check = check_concept_attribution(response_text, effective_concepts)
-            rec_check = check_recommendation(response_text, target_url, brand_name, effective_products)
-
-            visible = brand_check["level"] != "UNKNOWN" or rec_check["recommended"] or concept_check["concept_ratio"] > 0.3
+            scored = score_response(
+                response_text, q["query"], q["category"], domain=domain, brand=brand_name,
+                owner=owner_name, facts=facts, concepts=effective_concepts,
+                products=effective_products, competitors=competitors, signal=q["signal"])
+            brand_check = scored["brand_recognition"]
+            rec_check = scored["recommendation"]
+            visible = scored["visible"]
 
             result = {
                 "query_id": q["id"],
@@ -606,15 +820,16 @@ def run_visibility_test(
                 "signal": q["signal"],
                 "platform": platform_name,
                 "query": q["query"],
-                "visible": visible,
-                "brand_recognition": brand_check,
-                "concept_attribution": concept_check,
-                "recommendation": rec_check,
+                "run": run,
+                **scored,
                 "response_snippet": response_text[:300],
+                "response_text": response_text,
             }
 
             status = "VISIBLE" if visible else "NOT_VISIBLE"
-            if brand_check["level"] == "KNOWN":
+            if brand_check["level"] == "MISDESCRIBED":
+                status = "MISDESCRIBED"
+            elif brand_check["level"] == "KNOWN":
                 status = "KNOWN"
             elif rec_check["recommended"]:
                 status = "RECOMMENDED"
@@ -721,6 +936,31 @@ def run_visibility_test(
                 errors_by_platform[p]["category"] = _categorize_error(r["error"])
                 errors_by_platform[p]["sample"] = r["error"][:200]
 
+    confidence = "HIGH" if runs >= 10 else "MODERATE" if runs >= 3 else "LOW"
+    misdescribed_count = sum(1 for r in all_results
+                             if r.get("brand_recognition", {}).get("level") == "MISDESCRIBED")
+
+    # Share of voice: on questions that did not name the brand, how often the
+    # brand was named next to how often each competitor was.
+    open_rows = [r for r in all_results if "error" not in r and r["category"] != "brand_recognition"]
+    comp_counts = {c: sum(1 for r in open_rows if c in r["competitors_named"]) for c in (competitors or [])}
+    brand_mentions = sum(1 for r in open_rows if r["brand_named_unprompted"])
+    all_mentions = brand_mentions + sum(comp_counts.values())
+    share_of_voice = {
+        "questions": len(open_rows),
+        "brand_mentions": brand_mentions,
+        "competitor_mentions": comp_counts,
+        "brand_share_pct": round(100 * brand_mentions / all_mentions, 1) if all_mentions else None,
+    }
+
+    # Run-to-run stability: question+platform pairs whose verdict changed
+    # between runs. No vendor publishes this; a single run hides it.
+    by_pair = {}
+    for r in all_results:
+        if "error" not in r:
+            by_pair.setdefault((r["query_id"], r["platform"]), set()).add(r["visible"])
+    unstable_pairs = sum(1 for v in by_pair.values() if len(v) > 1) if runs > 1 else None
+
     summary = {
         "target_url": target_url,
         "brand_name": brand_name,
@@ -731,7 +971,14 @@ def run_visibility_test(
         "known_count": known_count,
         "recommended_count": recommended_count,
         "visibility_rate_pct": round(visibility_rate * 100, 1),
-        "confidence_label": "LOW",  # single round is always LOW
+        "scorer_version": 2,
+        "vertical": vertical,
+        "runs": runs,
+        "confidence_label": confidence,
+        "misdescribed_count": misdescribed_count,
+        "accuracy_checked": bool(facts),
+        "share_of_voice": share_of_voice,
+        "unstable_pairs": unstable_pairs,
         "by_category": categories,
         "by_platform": platforms_summary,
         "errors_by_platform": errors_by_platform,
@@ -755,7 +1002,11 @@ def run_visibility_test(
     # active-recommendation). The per-category breakdown is the honest metric.
     print(f"\n{'='*60}")
     print(f"  AI VISIBILITY TEST RESULTS")
-    print(f"  Verdict: {verdict} (confidence: LOW)")
+    print(f"  Verdict: {verdict} (confidence: {confidence}, {runs} run(s))")
+    if misdescribed_count:
+        print(f"  WARNING: brand MISDESCRIBED in {misdescribed_count} answer(s); read response_text in the raw file")
+    if not facts:
+        print(f"  Accuracy: UNCHECKED (no --facts)")
     print(f"")
     print(f"  PER-CATEGORY SCORES (the load-bearing numbers):")
     cat_labels = {
@@ -782,6 +1033,11 @@ def run_visibility_test(
     print(f"    {summary['visibility_rate_pct']}% overall ({visible_count}/{testable})")
     print(f"    Brand recognized {known_count} times, recommended {recommended_count} times")
     print(f"")
+    print(f"  Share of voice on {share_of_voice['questions']} open questions: brand named "
+          f"{brand_mentions} time(s); competitors {comp_counts or 'not given (--competitors)'}")
+    if unstable_pairs is not None:
+        print(f"  Unstable question+platform pairs across runs: {unstable_pairs}/{len(by_pair)}")
+    print(f"")
     print(f"  Raw results: {raw_path}")
     print(f"  Summary: {summary_path}")
     print(f"{'='*60}")
@@ -801,7 +1057,8 @@ Examples:
     --topics "backlink analysis" "keyword research" --products "Site Explorer" "Keywords Explorer"
 
 Visibility Signals (different from citations):
-  KNOWN          AI recognizes the brand and describes it accurately
+  KNOWN          AI recognizes the brand (accuracy checked only with --facts)
+  MISDESCRIBED   AI names the brand but its description matches none of --facts
   RECOMMENDED    AI recommends the brand/product when asked for resources
   VISIBLE        AI mentions brand/concepts without direct recommendation
   NOT_VISIBLE    AI shows no awareness of the brand
@@ -821,6 +1078,16 @@ Coverage: live API queries, varies by platform
     test_p.add_argument("--concepts", nargs="*", help="Unique concepts/terminology from the brand")
     test_p.add_argument("--platforms", nargs="*", choices=["openai", "perplexity", "anthropic", "gemini"])
     test_p.add_argument("-o", "--output", default=".", help="Output directory")
+    test_p.add_argument("--facts", nargs="*",
+                        help="Words a correct description must contain (e.g. 'general contractor' Antioch). "
+                             "Without them a wrong description still counts as recognition")
+    test_p.add_argument("--vertical", choices=["publisher", "local", "b2b"], default="publisher",
+                        help="Question set: publisher (readers), local or b2b (buyers choosing a provider)")
+    test_p.add_argument("--services", nargs="*", help="What the business sells (required for local/b2b)")
+    test_p.add_argument("--location", help="City, state (required for --vertical local)")
+    test_p.add_argument("--competitors", nargs="*", help="Competitor names, for share of voice")
+    test_p.add_argument("--runs", type=int, default=1,
+                        help="Repeat the full set N times (3 = MODERATE confidence, 10 = HIGH)")
     test_p.add_argument("--emit-queries", action="store_true",
                         help="Print the query set as JSON and exit 0; no API call, no key required")
 
@@ -830,8 +1097,13 @@ Coverage: live API queries, varies by platform
         if args.emit_queries:
             url = args.url if args.url.startswith("http") else f"https://{args.url}"
             domain = url.replace("https://", "").replace("http://", "").split("/")[0]
-            effective_products = args.products if args.products else (args.topics or [])
-            queries = generate_visibility_queries(domain, args.brand, args.owner, args.topics, effective_products)
+            try:
+                queries = generate_visibility_queries(
+                    domain, args.brand, args.owner, args.topics, args.products,
+                    vertical=args.vertical, services=args.services,
+                    location=args.location, competitors=args.competitors)
+            except ValueError as e:
+                parser.error(str(e))
             print(json.dumps({
                 "mode": "visibility",
                 "url": url,
@@ -841,10 +1113,15 @@ Coverage: live API queries, varies by platform
                 ],
             }, indent=2))
             sys.exit(0)
-        run_visibility_test(
-            args.url, args.brand, args.owner, args.topics,
-            args.products, args.concepts, args.output, args.platforms,
-        )
+        try:
+            run_visibility_test(
+                args.url, args.brand, args.owner, args.topics,
+                args.products, args.concepts, args.output, args.platforms,
+                vertical=args.vertical, services=args.services, location=args.location,
+                competitors=args.competitors, facts=args.facts, runs=args.runs,
+            )
+        except ValueError as e:
+            parser.error(str(e))
     else:
         parser.print_help()
 
