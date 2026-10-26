@@ -272,3 +272,78 @@ def test_a_memory_answer_about_a_newer_site_never_counts_as_visible(tmp_path, mo
         assert summary["by_surface"]["memory"]["visible"] == sum(r["visible"] for r in rows)
         if not expect_any_visible:
             assert any(r["brand_recognition"]["level"] == "KNOWN" for r in rows)  # raw judgement kept
+
+
+def test_no_readily_available_information_is_a_disclaim_not_a_description():
+    # Grounded Gemini, plan-usage run 2026-10-26, run 1. Scored MISDESCRIBED before.
+    text = ('Based on multiple Google searches, there is no readily available information about a website or '
+            'service named "fowned.live". The search results consistently returned information related to '
+            '"downed power lines" and electrical safety, suggesting a possible phonetic misinterpretation of '
+            'the query.\n\nTherefore, it is not possible to determine what "fowned.live" is with the available '
+            'information.')
+    r = score(text, "What is fowned.live?", "brand_recognition", FOWNED)
+    assert r["brand_recognition"]["level"] == "UNKNOWN"
+
+
+def test_the_slang_meaning_still_counts_as_misdescribed():
+    # Same run, run 2: a real wrong entity. Widening the disclaim must not hide it.
+    text = ('"Fowned" is an informal term that originated as a combination of "Fucking Owned". It is used to '
+            'express that someone has been decisively defeated, outsmarted, or humiliated, often in a gaming '
+            'context or a competitive situation.')
+    r = score(text, "What does Fowned do?", "brand_recognition", FOWNED)
+    assert r["brand_recognition"]["level"] == "MISDESCRIBED"
+
+
+KNOWN_ANSWER = "Fowned is a generative engine optimization agency for AI visibility."
+
+
+def _run_with_dead_lane(tmp_path, monkeypatch, dead_too=True):
+    # 2026-10-26: the ChatGPT lane hit its plan usage limit on every query and
+    # printed "0/27 = 0.0%", the same line a model that never heard of you prints.
+    def limit_hit(q):
+        raise RuntimeError("You've hit your usage limit")
+    monkeypatch.setattr(va, "_check_keys", lambda: {"openai": True, "perplexity": dead_too is not None,
+                                                    "anthropic": False, "gemini": False})
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "openai", limit_hit)
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "perplexity", lambda q: KNOWN_ANSWER)
+    monkeypatch.setattr(va.time, "sleep", lambda s: None)
+    return va.run_visibility_test("fowned.live", "Fowned", topics=None, output_dir=str(tmp_path),
+                                  facts=FOWNED["facts"])
+
+
+def test_a_lane_that_never_answered_is_unmeasured_not_zero(tmp_path, monkeypatch, capsys):
+    summary = _run_with_dead_lane(tmp_path, monkeypatch)
+    out = capsys.readouterr().out
+    dead = summary["by_platform"][va.PLATFORM_NAMES["openai"]]
+    assert dead["testable"] == 0
+    assert f"{va.PLATFORM_NAMES['openai']}: UNMEASURED" in out
+    assert " 0.0%" not in out.split("By platform:")[1].split("Aggregate")[0]
+
+
+def test_errored_queries_do_not_drag_the_verdict_down(tmp_path, monkeypatch):
+    summary = _run_with_dead_lane(tmp_path, monkeypatch)
+    brand = summary["by_category"]["brand_recognition"]
+    assert brand["errored"] == brand["total"] // 2
+    assert brand["rate_pct"] == 100.0
+    assert summary["verdict"] == "HIGHLY_VISIBLE"
+
+
+def test_a_run_where_nothing_answered_is_unmeasured(tmp_path, monkeypatch):
+    summary = _run_with_dead_lane(tmp_path, monkeypatch, dead_too=None)
+    assert summary["by_category"]["brand_recognition"]["rate_pct"] is None
+    assert summary["verdict"] == "UNMEASURED"
+
+
+def test_reports_print_unmeasured_and_read_old_summaries():
+    import report_generator as rg
+    assert rg.vis_rate_line({"visible": 0, "total": 27, "errored": 27, "testable": 0}).startswith("UNMEASURED")
+    assert rg.vis_rate_line({"visible": 15, "total": 30, "errored": 3, "testable": 27}) == \
+        "15/27 = 55.6% (3 errored, not counted)"
+    assert rg.vis_rate_line({"visible": 3, "total": 10, "rate_pct": 30.0}) == "3/10 = 30.0%"
+
+
+def test_the_pdf_refuses_an_unmeasured_category():
+    import pytest
+    import exec_pdf
+    with pytest.raises(SystemExit, match="UNMEASURED"):
+        exec_pdf.vis_interpretation({"brand_recognition": {"rate_pct": None}}, "UNMEASURED")
