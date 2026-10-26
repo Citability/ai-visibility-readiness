@@ -10,6 +10,21 @@ import sys
 from datetime import datetime, timezone
 
 
+def vis_rate_line(d: dict) -> str:
+    """visible/testable for a visibility by_category or by_platform entry.
+
+    Errored queries were never asked, so they are named and left out of the
+    rate; an entry where every query errored reads UNMEASURED, never 0%.
+    Summaries written before `errored` existed fall back to visible/total.
+    """
+    testable = d.get("testable", d["total"] - d.get("errored", 0))
+    errored = d["total"] - testable
+    if testable <= 0:
+        return f"UNMEASURED ({errored}/{d['total']} queries errored)"
+    tail = f" ({errored} errored, not counted)" if errored else ""
+    return f"{d['visible']}/{testable} = {round(d['visible'] / testable * 100, 1)}%{tail}"
+
+
 def determine_overall_status(seo_verdict: str, ai_verdict: str) -> str:
     """Determine overall readiness status from section verdicts."""
     if seo_verdict == "PASS" and ai_verdict == "PASS":
@@ -880,11 +895,9 @@ def generate_report(
         # visibility_rate_pct averages incompatible signals across a query mix
         # biased toward tools/resources, which understates reference-shaped sites.
         by_cat = visibility_results.get("by_category", {}) or {}
-        brand_rate = by_cat.get("brand_recognition", {}).get("rate_pct", 0)
-        brand_n = by_cat.get("brand_recognition", {}).get("visible", 0)
-        brand_t = by_cat.get("brand_recognition", {}).get("total", 0)
-        if brand_t:
-            lines.append(f"| AI Visibility (Brand Recognition) | {visibility_results.get('verdict', 'N/A')}, {brand_rate}% ({brand_n}/{brand_t}) |")
+        brand = by_cat.get("brand_recognition", {})
+        if brand.get("total"):
+            lines.append(f"| AI Visibility (Brand Recognition) | {visibility_results.get('verdict', 'N/A')}, {vis_rate_line(brand)} |")
         else:
             lines.append(f"| AI Visibility | {visibility_results.get('verdict', 'N/A')} |")
     if citation_results:
@@ -1246,7 +1259,7 @@ def generate_report(
             if cat in by_cat_pre:
                 cd = by_cat_pre[cat]
                 desc = sig_descriptions.get(cat, cat)
-                lines.append(f"- **{desc}:** {cd['visible']}/{cd['total']} = {cd['rate_pct']}%")
+                lines.append(f"- **{desc}:** {vis_rate_line(cd)}")
         lines.append("")
 
         agg_pct = visibility_results.get("visibility_rate_pct", 0)
@@ -1272,8 +1285,8 @@ def generate_report(
 
         by_cat = visibility_results.get("by_category", {})
         if by_cat:
-            lines.append("| Signal | Visible | Rate |")
-            lines.append("|--------|---------|------|")
+            lines.append("| Signal | Visible / asked |")
+            lines.append("|--------|-----------------|")
             cat_labels = {
                 "brand_recognition": "Brand Recognition",
                 "concept_attribution": "Concept Attribution",
@@ -1281,15 +1294,15 @@ def generate_report(
             }
             for cat, cdata in by_cat.items():
                 label = cat_labels.get(cat, cat.replace("_", " ").title())
-                lines.append(f"| {label} | {cdata['visible']}/{cdata['total']} | {cdata['rate_pct']}% |")
+                lines.append(f"| {label} | {vis_rate_line(cdata)} |")
             lines.append("")
 
         by_plat = visibility_results.get("by_platform", {})
         if by_plat:
-            lines.append("| Platform | Visible | Rate |")
-            lines.append("|----------|---------|------|")
+            lines.append("| Platform | Visible / asked |")
+            lines.append("|----------|-----------------|")
             for pname, pdata in by_plat.items():
-                lines.append(f"| {pname} | {pdata['visible']}/{pdata['total']} | {pdata['rate_pct']}% |")
+                lines.append(f"| {pname} | {vis_rate_line(pdata)} |")
             lines.append("")
 
         vis_rate = visibility_results.get("visibility_rate_pct", 0)

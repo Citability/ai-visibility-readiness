@@ -42,6 +42,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional, Tuple
 
+from report_generator import vis_rate_line
+
 
 # ---------- File loading ----------
 
@@ -241,7 +243,7 @@ def extract_fields(loaded: dict) -> dict:
     # Brand mention rate (from visibility's by_category if available)
     brand_recog = by_cat.get("brand_recognition") or {}
     brand_visible = brand_recog.get("visible")
-    brand_total = brand_recog.get("total")
+    brand_total = brand_recog.get("testable", brand_recog.get("total"))  # errored queries were never asked
 
     # AI infrastructure verdict + verticals checks
     ai_verdict = _safe_get(ai, "section_verdict")
@@ -485,6 +487,13 @@ def _maybe_load_dotenv(dotenv_path: str = "~/.thrulead/.env") -> None:
                     os.environ[k] = v
     except (FileNotFoundError, PermissionError, OSError):
         pass
+
+
+def _vis_line(cat: dict) -> str:
+    """visible/answered for one visibility category; UNMEASURED when every query errored."""
+    if not cat:
+        return "(pending)"
+    return vis_rate_line(cat)
 
 
 def _fmt_pct(v: float | int | None) -> str:
@@ -795,9 +804,9 @@ _AI engines tested: {fields['engines_tested_n']} ({fields['engines_label']}) · 
 
 *▸ Visibility this week (does AI know who Marston is?)*
 {fields['visibility_pct']} aggregate · verdict: {fields['visibility_verdict']}
-- Brand recognition: {brand_recog.get('visible', '(pending)')}/{brand_recog.get('total', '(pending)')} = {brand_recog.get('rate_pct', '(pending)')}%
-- Topic association: {concept_attr.get('visible', '(pending)')}/{concept_attr.get('total', '(pending)')} = {concept_attr.get('rate_pct', '(pending)')}%
-- Active recommendation: {recommendation.get('visible', '(pending)')}/{recommendation.get('total', '(pending)')} = {recommendation.get('rate_pct', '(pending)')}%
+- Brand recognition: {_vis_line(brand_recog)}
+- Topic association: {_vis_line(concept_attr)}
+- Active recommendation: {_vis_line(recommendation)}
 
 *▸ Site infrastructure (audit Section 2)*
 - AI Infrastructure verdict: {fields['ai_verdict']}

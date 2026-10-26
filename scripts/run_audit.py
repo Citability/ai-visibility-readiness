@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from seo_foundation import run_seo_foundation
 from ai_readiness import run_ai_readiness
 from citation_monitor import generate_query_checklist
-from report_generator import generate_report
+from report_generator import generate_report, vis_rate_line
 from section_webmcp_agent_readiness import run_section_webmcp_agent_readiness
 from section_fact_block_density import run_section_fact_block_density
 from section_citation_decay import run_section_citation_decay
@@ -323,7 +323,7 @@ def run_audit(
         for cat in ("brand_recognition", "concept_attribution", "recommendation"):
             if cat in by_cat:
                 cd = by_cat[cat]
-                print(f"    - {labels.get(cat, cat):24} {cd['visible']}/{cd['total']} = {cd['rate_pct']}%")
+                print(f"    - {labels.get(cat, cat):24} {vis_rate_line(cd)}")
     if not live_test:
         print(f"  Citations:         (add --live-test for automated testing)")
         print(f"  AI Visibility:     (add --live-test for automated testing)")
