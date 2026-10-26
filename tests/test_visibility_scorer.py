@@ -347,3 +347,10 @@ def test_the_pdf_refuses_an_unmeasured_category():
     import exec_pdf
     with pytest.raises(SystemExit, match="UNMEASURED"):
         exec_pdf.vis_interpretation({"brand_recognition": {"rate_pct": None}}, "UNMEASURED")
+
+
+def test_the_client_template_never_prints_none_percent():
+    import format_marston_template as fm
+    assert fm._vis_line({"visible": 0, "total": 19, "errored": 19, "testable": 0, "rate_pct": None}) \
+        .startswith("UNMEASURED")
+    assert fm._vis_line({}) == "(pending)"
