@@ -311,11 +311,22 @@ _DISCLAIM = re.compile(
     r"|did not (?:yield|return) any (?:specific |relevant )?(?:results|information)"
     r"|no (?:widely )?(?:recognized|known|specific|reliable|public|direct) (?:information|company|entity|organization|record)"
     r"|no information (?:is )?(?:available|exists|found)"
+    r"|no (?:readily |publicly )?available information|not (?:publicly )?available through"
+    r"|(?:not possible|impossible) to (?:determine|identify|say|confirm)"
     r"|not publicly known|(?:isn'?t|is not) a (?:standard|widely|well-known)"
     r"|(?:may|might) be a typo|likely (?:a )?typo|misspelling",
     re.I,
 )
 _DISCLAIM_WINDOW = 600
+
+
+def _rate_line(d: dict) -> str:
+    """visible/testable, with errored queries named and never counted as zero."""
+    if d["testable"] == 0:
+        return f"UNMEASURED ({d['errored']}/{d['total']} queries errored)"
+    rate = round(d["visible"] / d["testable"] * 100, 1)
+    tail = f" ({d['errored']} errored, not counted)" if d["errored"] else ""
+    return f"{d['visible']}/{d['testable']} = {rate}%{tail}"
 
 
 def _disclaims(text: str) -> bool:
@@ -958,13 +969,19 @@ def run_visibility_test(
     for r in all_results:
         cat = r.get("category", "unknown")
         if cat not in categories:
-            categories[cat] = {"visible": 0, "total": 0}
+            categories[cat] = {"visible": 0, "total": 0, "errored": 0}
         categories[cat]["total"] += 1
+        if "error" in r:
+            categories[cat]["errored"] += 1
         if r.get("visible"):
             categories[cat]["visible"] += 1
 
+    # An errored query was never asked, so it is left out of the rate. Counting
+    # it as "not visible" let one lane hitting a usage limit drag the verdict
+    # down (2026-10-26: 57 ChatGPT rows errored and printed as 0%).
     for cdata in categories.values():
-        cdata["rate_pct"] = round(cdata["visible"] / cdata["total"] * 100, 1) if cdata["total"] > 0 else 0
+        cdata["testable"] = cdata["total"] - cdata["errored"]
+        cdata["rate_pct"] = round(cdata["visible"] / cdata["testable"] * 100, 1) if cdata["testable"] > 0 else None
 
     # Per-platform breakdown
     platforms_summary = {}
@@ -994,8 +1011,11 @@ def run_visibility_test(
     # mix biased toward tools/resources, which can declare reference sites
     # INVISIBLE incorrectly. The brand_recognition rate is what the headline
     # claim "AI knows about you" actually measures.
+    brand_pct = categories.get("brand_recognition", {}).get("rate_pct")
     brand_rate = (categories.get("brand_recognition", {}).get("rate_pct", 0) or 0) / 100.0
-    if brand_rate > 0.7:
+    if brand_pct is None:
+        verdict = "UNMEASURED"
+    elif brand_rate > 0.7:
         verdict = "HIGHLY_VISIBLE"
     elif brand_rate > 0.4:
         verdict = "PARTIALLY_VISIBLE"
@@ -1136,15 +1156,15 @@ def run_visibility_test(
             cdata = categories[cat]
             label = cat_labels.get(cat, cat)
             print(f"    {label}")
-            print(f"      → {cdata['visible']}/{cdata['total']} = {cdata['rate_pct']}%")
+            print(f"      → {_rate_line(cdata)}")
     # Show any other categories that weren't in the canonical set
     for cat, cdata in categories.items():
         if cat not in cat_labels:
-            print(f"    {cat}: {cdata['visible']}/{cdata['total']} ({cdata['rate_pct']}%)")
+            print(f"    {cat}: {_rate_line(cdata)}")
     print(f"")
     print(f"  By platform:")
     for pname, pdata in platforms_summary.items():
-        print(f"    {pname}: {pdata['visible']}/{pdata['total']} = {pdata['rate_pct']}%")
+        print(f"    {pname}: {_rate_line(pdata)}")
     print(f"")
     print(f"  Aggregate (averages incompatible signals — interpret per-category instead):")
     print(f"    {summary['visibility_rate_pct']}% overall ({visible_count}/{testable})")

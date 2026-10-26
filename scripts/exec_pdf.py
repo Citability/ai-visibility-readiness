@@ -443,7 +443,7 @@ def render_html(md_info: dict, siblings: dict, seo: dict, ai: dict, citations: d
     citation_gauge = svg_gauge("Citation rate", cit_pct, ci_low, ci_high, width=260, height=160)
 
     # Visibility breakdown chart
-    def cat_rate(k): return vis_cats.get(k, {}).get("rate_pct", 0.0)
+    def cat_rate(k): return _measured_rate(vis_cats, k)
     visibility_chart = svg_hbar([
         ("Brand recognition",   cat_rate("brand_recognition"),   None),
         ("Concept attribution", cat_rate("concept_attribution"), None),
@@ -598,10 +598,24 @@ def cit_interpretation(pct: float, verdict: str, ci_low, ci_high) -> str:
             "Start with the technical fixes on the previous page, then layer in cluster content.")
 
 
+def _measured_rate(vis_cats: dict, key: str) -> float:
+    """A category's rate, refusing one where every query errored.
+
+    The scorer writes rate_pct=None when nothing was asked; drawing that as a
+    0% bar would tell a client the model does not know them when it was never
+    asked. Re-run the visibility test before building the PDF.
+    """
+    rate = vis_cats.get(key, {}).get("rate_pct", 0.0)
+    if rate is None:
+        raise SystemExit(f"exec_pdf: visibility category {key!r} is UNMEASURED "
+                         "(every query errored); re-run the visibility test first")
+    return rate
+
+
 def vis_interpretation(vis_cats: dict, verdict: str) -> str:
-    br = vis_cats.get("brand_recognition", {}).get("rate_pct", 0.0)
-    ca = vis_cats.get("concept_attribution", {}).get("rate_pct", 0.0)
-    rec = vis_cats.get("recommendation", {}).get("rate_pct", 0.0)
+    br = _measured_rate(vis_cats, "brand_recognition")
+    ca = _measured_rate(vis_cats, "concept_attribution")
+    rec = _measured_rate(vis_cats, "recommendation")
     if br >= 80 and ca < 30 and rec < 30:
         return ("Classic 'brand known, topical authority zero' pattern. ChatGPT confirms you exist when asked directly, "
                 "but won't recommend you when someone asks 'best [your category] in [your city]'. "
