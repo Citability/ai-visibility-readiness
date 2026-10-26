@@ -223,9 +223,10 @@ def _brand_mentioned(text: str, brand_name: str) -> bool:
     """
     if not brand_name:
         return False
-    canonical = "".join(c for c in brand_name.lower() if c.isalnum())
-    text_canonical = "".join(c for c in text.lower() if c.isalnum())
-    if canonical and canonical in text_canonical:
+    # "&" and "and" are the same name: "Otto & Sons" is "Otto and Sons".
+    squash = lambda t: "".join(c for c in t.lower().replace("&", "and") if c.isalnum())
+    canonical = squash(brand_name)
+    if canonical and canonical in squash(text):
         return True
     # Also match the literal lowercased brand name (preserves word boundaries)
     return brand_name.lower() in text.lower()

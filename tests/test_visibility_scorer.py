@@ -167,3 +167,9 @@ def test_a_who_runs_it_answer_is_not_judged_against_what_the_business_does():
                           domain="thrulead.com", brand="ThruLead", facts=THRU["facts"])
     assert r["brand_recognition"]["signals"]["described_accurately"] is None
     assert r["brand_recognition"]["level"] != "MISDESCRIBED"
+
+
+def test_and_spelled_out_still_names_an_ampersand_brand():
+    text = "Otto and Sons Construction is a general contractor based in Antioch, California."
+    r = score(text, "Who are the best general contractors in Antioch, CA?", "recommendation", OTTO)
+    assert r["brand_named_unprompted"] is True
