@@ -5,6 +5,7 @@ brand the question itself contained, used --topics as concepts and products
 (so every topic question matched itself), and never checked accuracy (Gemini
 calling fowned.live a scam site scored KNOWN).
 """
+import json
 import sys
 from pathlib import Path
 
@@ -144,7 +145,6 @@ def test_a_run_saves_full_answers_repeats_and_reports_share_of_voice(tmp_path, m
         facts=["cold call"], runs=3,
     )
     raw = sorted(tmp_path.glob("visibility_thrulead.com_*_raw.json"))[0]
-    import json
     rows = json.loads(raw.read_text())
     assert all(r["response_text"] == long_answer for r in rows)
     assert {r["run"] for r in rows} == {1, 2, 3}
@@ -173,3 +173,102 @@ def test_and_spelled_out_still_names_an_ampersand_brand():
     text = "Otto and Sons Construction is a general contractor based in Antioch, California."
     r = score(text, "Who are the best general contractors in Antioch, CA?", "recommendation", OTTO)
     assert r["brand_named_unprompted"] is True
+
+
+# What a grounded and an ungrounded Gemini said about fowned.live on
+# 2026-10-26. The domain was registered 2026-08-25, after the model's
+# training data ends, so the memory answer is a guess from the name.
+GEMINI_MEMORY = ("**fowned.live** is a malicious website typically associated with **tech support scams, "
+                 "scareware, and unwanted redirects.**")
+GEMINI_SEARCH = ("Based on the conducted search, there is no direct information available about "
+                 "\"fowned.live\" as a distinct entity or website.")
+
+
+def _two_gemini_run(tmp_path, monkeypatch, **kw):
+    monkeypatch.setattr(va, "_check_keys", lambda: {"openai": False, "perplexity": False, "anthropic": False,
+                                                    "gemini": True, "gemini_search": True})
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "gemini", lambda q: GEMINI_MEMORY)
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "gemini_search", lambda q: GEMINI_SEARCH)
+    monkeypatch.setattr(va.time, "sleep", lambda s: None)
+    summary = va.run_visibility_test("fowned.live", "Fowned", topics=None, output_dir=str(tmp_path),
+                                     facts=FOWNED["facts"], **kw)
+    rows = json.loads(sorted(tmp_path.glob("visibility_fowned.live_*_raw.json"))[0].read_text())
+    return summary, rows
+
+
+def test_memory_and_search_answers_are_counted_apart(tmp_path, monkeypatch):
+    summary, rows = _two_gemini_run(tmp_path, monkeypatch, registered="2026-08-25")
+    assert {r["platform"]: r["surface"] for r in rows} == {"Gemini": "memory", "Gemini (Search)": "search"}
+    by = summary["by_surface"]
+    assert by["memory"]["misdescribed"] > 0
+    assert by["search"]["misdescribed"] == 0
+    assert by["memory"]["tests"] == by["search"]["tests"]
+
+
+def test_a_memory_answer_about_a_site_newer_than_the_model_is_flagged(tmp_path, monkeypatch):
+    summary, rows = _two_gemini_run(tmp_path, monkeypatch, registered="2026-08-25")
+    mem = [r for r in rows if r["surface"] == "memory"]
+    assert mem and all(r["model_predates_site"] is True for r in mem)
+    assert all(r["model_predates_site"] is None for r in rows if r["surface"] == "search")
+    assert summary["by_surface"]["memory"]["model_predates_site"] is True
+
+
+def test_an_old_site_is_not_flagged(tmp_path, monkeypatch):
+    summary, rows = _two_gemini_run(tmp_path, monkeypatch, registered="2019-03-01")
+    assert all(r["model_predates_site"] is False for r in rows if r["surface"] == "memory")
+
+
+def test_an_unknown_registration_date_is_unmeasured_not_old(tmp_path, monkeypatch):
+    monkeypatch.setattr(va, "_registration_date", lambda domain: None)
+    summary, rows = _two_gemini_run(tmp_path, monkeypatch)
+    assert all(r["model_predates_site"] is None for r in rows if r["surface"] == "memory")
+    assert summary["by_surface"]["memory"]["model_predates_site"] is None
+
+
+def test_registration_lookup_reads_rdap_and_survives_failure():
+    rdap = {"events": [{"eventAction": "expiration", "eventDate": "2027-08-25T03:06:02Z"},
+                       {"eventAction": "registration", "eventDate": "2026-08-25T03:06:02.855Z"}]}
+    assert va._registration_date("fowned.live", fetch=lambda url: rdap) == "2026-08-25"
+
+    def boom(url):
+        raise OSError("no network")
+    assert va._registration_date("fowned.live", fetch=boom) is None
+
+
+def test_grounded_gemini_runs_on_the_same_key(monkeypatch):
+    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
+    monkeypatch.setenv("GEMINI_API_KEY", "x")
+    keys = va._check_keys()
+    assert keys["gemini"] and keys["gemini_search"]
+    assert va.PLATFORM_SURFACE["gemini_search"] == "search" and va.PLATFORM_SURFACE["gemini"] == "memory"
+
+
+def test_a_search_answer_that_found_nothing_is_not_a_description():
+    # Grounded Gemini on "What is fowned.live?", 2026-10-26.
+    q = "Who created fowned.live?"
+    for text in (GEMINI_SEARCH,
+                 "No information is available about fowned.live. Search results refer to power outages.",
+                 "I am unable to identify who created fowned.live. My search for information regarding the "
+                 "creator or owner of the website fowned.live did not yield any specific results."):
+        r = score(text, q, "brand_recognition", FOWNED)
+        assert r["brand_recognition"]["level"] == "UNKNOWN", text
+
+
+def test_a_memory_answer_about_a_newer_site_never_counts_as_visible(tmp_path, monkeypatch):
+    # Gemini memory, 2026-10-26: invented a registrar for a domain registered
+    # after its training data ended, and named the domain twice doing it.
+    guess = ("For \"fowned.live,\" it's typically **Namecheap, Inc.** Fowned (fowned.live) is a "
+             "generative engine optimization agency.")
+    monkeypatch.setattr(va, "_check_keys", lambda: {"openai": False, "perplexity": False, "anthropic": False,
+                                                    "gemini": True, "gemini_search": False})
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "gemini", lambda q: guess)
+    monkeypatch.setattr(va.time, "sleep", lambda s: None)
+    for registered, expect_any_visible in (("2026-08-25", False), ("2019-03-01", True)):
+        out = tmp_path / registered
+        summary = va.run_visibility_test("fowned.live", "Fowned", topics=None, output_dir=str(out),
+                                         facts=FOWNED["facts"], registered=registered)
+        rows = json.loads(sorted(out.glob("visibility_fowned.live_*_raw.json"))[0].read_text())
+        assert any(r["visible"] for r in rows) is expect_any_visible
+        assert summary["by_surface"]["memory"]["visible"] == sum(r["visible"] for r in rows)
+        if not expect_any_visible:
+            assert any(r["brand_recognition"]["level"] == "KNOWN" for r in rows)  # raw judgement kept
