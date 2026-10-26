@@ -60,6 +60,7 @@ def _check_keys() -> dict:
         "perplexity": bool(os.environ.get("PERPLEXITY_API_KEY")),
         "anthropic": bool(os.environ.get("ANTHROPIC_API_KEY")),
         "gemini": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
+        "gemini_search": bool(os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")),
     }
 
 
@@ -68,7 +69,55 @@ PLATFORM_NAMES = {
     "perplexity": "Perplexity",
     "anthropic": "Claude",
     "gemini": "Gemini",
+    "gemini_search": "Gemini (Search)",
 }
+
+# Where each platform's answer comes from. "memory" answers from training data
+# only, "search" always searches, "search-optional" is offered a search tool and
+# may not use it. The two are fixed by different work (memory moves only when a
+# new model is trained; search moves when the web changes), so they are counted
+# apart. Counted together on 2026-10-26, Gemini memory calling fowned.live a
+# scam site read as a brand problem the site could fix.
+PLATFORM_SURFACE = {
+    "openai": "search-optional",
+    "perplexity": "search",
+    "anthropic": "search-optional",
+    "gemini": "memory",
+    "gemini_search": "search",
+}
+
+# Last month of training data, for memory platforms only. A site registered
+# after it cannot be in the model; anything the model says about it is a guess.
+# Source: Google's Gemini 2.5 Flash model card ("knowledge cutoff January 2025").
+MODEL_CUTOFF = {
+    "gemini": "2025-01-31",
+}
+
+
+def _registration_date(domain: str, fetch=None) -> str | None:
+    """Registration date (YYYY-MM-DD) from RDAP, or None when it cannot be read.
+
+    None means unknown, never "old": a failed lookup must not mark a memory
+    answer as fair game. A re-registered domain reports its newest
+    registration, so a previous owner's history is not covered.
+    """
+    if fetch is None:
+        import requests
+
+        def fetch(url):
+            # rdap.org answers python-requests' default User-Agent with a 403.
+            r = requests.get(url, timeout=15, headers={"Accept": "application/rdap+json",
+                                                       "User-Agent": "citability-visibility/2"})
+            r.raise_for_status()
+            return r.json()
+    try:
+        data = fetch(f"https://rdap.org/domain/{domain}")
+        for ev in data.get("events", []):
+            if ev.get("eventAction") == "registration":
+                return ev["eventDate"][:10]
+    except Exception:
+        return None
+    return None
 
 
 def _query_openai(query: str) -> str:
@@ -177,11 +226,28 @@ def _query_gemini(query: str) -> str:
     return response.text or ""
 
 
+def _query_gemini_search(query: str) -> str:
+    """Gemini with Google Search grounding: what the Gemini app and AI Mode
+    read, as opposed to _query_gemini's training-data answer."""
+    from google import genai
+    from google.genai import types
+
+    client = genai.Client(http_options=types.HttpOptions(timeout=90_000))
+    response = client.models.generate_content(
+        model="gemini-2.5-flash",
+        contents=query,
+        config=types.GenerateContentConfig(
+            temperature=0, tools=[types.Tool(google_search=types.GoogleSearch())]),
+    )
+    return response.text or ""
+
+
 QUERY_FUNCTIONS = {
     "openai": _query_openai,
     "perplexity": _query_perplexity,
     "anthropic": _query_anthropic,
     "gemini": _query_gemini,
+    "gemini_search": _query_gemini_search,
 }
 
 
@@ -241,8 +307,10 @@ _DISCLAIM = re.compile(
     r"not familiar with|i'?m not aware of|i am not aware of"
     r"|(?:don'?t|do not|doesn'?t|does not) (?:show|contain|have|appear|seem|provide|mention)[^.]{0,40}"
     r"(?:information|results|specific|website|record|detail)"
-    r"|(?:couldn'?t|could not|wasn'?t able to|was not able to|unable to) find"
-    r"|no (?:widely )?(?:recognized|known|specific|reliable|public) (?:information|company|entity|organization|record)"
+    r"|(?:couldn'?t|could not|wasn'?t able to|was not able to|unable to|am not able to) (?:find|identify|locate|determine)"
+    r"|did not (?:yield|return) any (?:specific |relevant )?(?:results|information)"
+    r"|no (?:widely )?(?:recognized|known|specific|reliable|public|direct) (?:information|company|entity|organization|record)"
+    r"|no information (?:is )?(?:available|exists|found)"
     r"|not publicly known|(?:isn'?t|is not) a (?:standard|widely|well-known)"
     r"|(?:may|might) be a typo|likely (?:a )?typo|misspelling",
     re.I,
@@ -701,6 +769,7 @@ def run_visibility_test(
     competitors: list[str] | None = None,
     facts: list[str] | None = None,
     runs: int = 1,
+    registered: str | None = None,
 ) -> dict:
     """Run AI visibility test across available platforms.
 
@@ -720,6 +789,8 @@ def run_visibility_test(
         facts: Words a correct description must contain; without them
             accuracy is unchecked and a wrong description can score KNOWN
         runs: Repeat the whole set N times; answers vary run to run
+        registered: Domain registration date (YYYY-MM-DD); looked up over
+            RDAP when a memory platform runs and this is not given
 
     Returns:
         Visibility results dict
@@ -753,6 +824,19 @@ def run_visibility_test(
     if not active:
         print("ERROR: No API keys configured.")
         sys.exit(1)
+
+    if registered is None and any(PLATFORM_SURFACE[p] == "memory" for p in active):
+        registered = _registration_date(domain)
+        if registered is None:
+            print("WARN: registration date UNMEASURED; memory answers are not checked against model age.")
+
+    def _predates(platform_key):
+        if PLATFORM_SURFACE[platform_key] != "memory":
+            return None
+        cutoff = MODEL_CUTOFF.get(platform_key)
+        if not cutoff or not registered:
+            return None
+        return registered > cutoff
 
     active_names = [PLATFORM_NAMES[p] for p in active]
     print(f"\n{'='*60}")
@@ -798,6 +882,8 @@ def run_visibility_test(
                 "platform": platform_name,
                 "query": q["query"],
                 "run": run,
+                "surface": PLATFORM_SURFACE[platform_key],
+                "model_predates_site": _predates(platform_key),
                 "visible": False,
                 "error": err,
             }
@@ -813,6 +899,12 @@ def run_visibility_test(
             brand_check = scored["brand_recognition"]
             rec_check = scored["recommendation"]
             visible = scored["visible"]
+            if visible and _predates(platform_key):
+                # The model's training data ends before the site existed, so a
+                # "known" answer is a guess that happened to hit. The raw
+                # judgement stays in brand_recognition; it never counts.
+                visible = scored["visible"] = False
+                scored["guess_discounted"] = True
 
             result = {
                 "query_id": q["id"],
@@ -821,6 +913,8 @@ def run_visibility_test(
                 "platform": platform_name,
                 "query": q["query"],
                 "run": run,
+                "surface": PLATFORM_SURFACE[platform_key],
+                "model_predates_site": _predates(platform_key),
                 **scored,
                 "response_snippet": response_text[:300],
                 "response_text": response_text,
@@ -829,6 +923,8 @@ def run_visibility_test(
             status = "VISIBLE" if visible else "NOT_VISIBLE"
             if brand_check["level"] == "MISDESCRIBED":
                 status = "MISDESCRIBED"
+            elif scored.get("guess_discounted"):
+                status = "GUESS (model older than site)"
             elif brand_check["level"] == "KNOWN":
                 status = "KNOWN"
             elif rec_check["recommended"]:
@@ -936,6 +1032,20 @@ def run_visibility_test(
                 errors_by_platform[p]["category"] = _categorize_error(r["error"])
                 errors_by_platform[p]["sample"] = r["error"][:200]
 
+    by_surface = {}
+    for platform_key in active:
+        surf = PLATFORM_SURFACE[platform_key]
+        b = by_surface.setdefault(surf, {"tests": 0, "testable": 0, "visible": 0, "misdescribed": 0,
+                                         "model_predates_site": None})
+        rows = [r for r in all_results if r["platform"] == PLATFORM_NAMES[platform_key]]
+        b["tests"] += len(rows)
+        b["testable"] += sum(1 for r in rows if "error" not in r)
+        b["visible"] += sum(1 for r in rows if r.get("visible"))
+        b["misdescribed"] += sum(1 for r in rows
+                                 if r.get("brand_recognition", {}).get("level") == "MISDESCRIBED")
+        if _predates(platform_key) is not None:
+            b["model_predates_site"] = bool(b["model_predates_site"]) or _predates(platform_key)
+
     confidence = "HIGH" if runs >= 10 else "MODERATE" if runs >= 3 else "LOW"
     misdescribed_count = sum(1 for r in all_results
                              if r.get("brand_recognition", {}).get("level") == "MISDESCRIBED")
@@ -981,6 +1091,8 @@ def run_visibility_test(
         "unstable_pairs": unstable_pairs,
         "by_category": categories,
         "by_platform": platforms_summary,
+        "by_surface": by_surface,
+        "registered": registered,
         "errors_by_platform": errors_by_platform,
         "verdict": verdict,
     }
@@ -1007,6 +1119,11 @@ def run_visibility_test(
         print(f"  WARNING: brand MISDESCRIBED in {misdescribed_count} answer(s); read response_text in the raw file")
     if not facts:
         print(f"  Accuracy: UNCHECKED (no --facts)")
+    for surf, b in by_surface.items():
+        note = ""
+        if b["model_predates_site"]:
+            note = f"  (model trained before the site existed, registered {registered}; answers are guesses)"
+        print(f"  {surf:16s} visible {b['visible']}/{b['testable']}, misdescribed {b['misdescribed']}{note}")
     print(f"")
     print(f"  PER-CATEGORY SCORES (the load-bearing numbers):")
     cat_labels = {
@@ -1076,7 +1193,7 @@ Coverage: live API queries, varies by platform
     test_p.add_argument("--topics", nargs="*", help="Topics the site covers")
     test_p.add_argument("--products", nargs="*", help="Product names")
     test_p.add_argument("--concepts", nargs="*", help="Unique concepts/terminology from the brand")
-    test_p.add_argument("--platforms", nargs="*", choices=["openai", "perplexity", "anthropic", "gemini"])
+    test_p.add_argument("--platforms", nargs="*", choices=list(PLATFORM_NAMES))
     test_p.add_argument("-o", "--output", default=".", help="Output directory")
     test_p.add_argument("--facts", nargs="*",
                         help="Words a correct description must contain (e.g. 'general contractor' Antioch). "
@@ -1088,6 +1205,8 @@ Coverage: live API queries, varies by platform
     test_p.add_argument("--competitors", nargs="*", help="Competitor names, for share of voice")
     test_p.add_argument("--runs", type=int, default=1,
                         help="Repeat the full set N times (3 = MODERATE confidence, 10 = HIGH)")
+    test_p.add_argument("--registered",
+                        help="Domain registration date YYYY-MM-DD (default: looked up over RDAP)")
     test_p.add_argument("--emit-queries", action="store_true",
                         help="Print the query set as JSON and exit 0; no API call, no key required")
 
@@ -1119,6 +1238,7 @@ Coverage: live API queries, varies by platform
                 args.products, args.concepts, args.output, args.platforms,
                 vertical=args.vertical, services=args.services, location=args.location,
                 competitors=args.competitors, facts=args.facts, runs=args.runs,
+                registered=args.registered,
             )
         except ValueError as e:
             parser.error(str(e))
