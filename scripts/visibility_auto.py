@@ -68,23 +68,42 @@ PLATFORM_NAMES = {
     "openai": "ChatGPT",
     "perplexity": "Perplexity",
     "anthropic": "Claude",
-    "gemini": "Gemini",
+    "gemini": "Gemini (memory only, no search)",
     "gemini_search": "Gemini (Search)",
 }
 
 # Where each platform's answer comes from. "memory" answers from training data
-# only, "search" always searches, "search-optional" is offered a search tool and
-# may not use it. The two are fixed by different work (memory moves only when a
-# new model is trained; search moves when the web changes), so they are counted
-# apart. Counted together on 2026-10-26, Gemini memory calling fowned.live a
-# scam site read as a brand problem the site could fix.
+# only; "search" answers only after a live web search that the lane proves ran
+# (see _require_search). The two are fixed by different work (memory moves only
+# when a new model is trained; search moves when the web changes), so they are
+# counted apart, and only "search" answers make the headline. Counted together
+# on 2026-10-26, Gemini memory calling fowned.live a scam site read as a brand
+# problem the site could fix.
 PLATFORM_SURFACE = {
-    "openai": "search-optional",
+    "openai": "search",
     "perplexity": "search",
-    "anthropic": "search-optional",
+    "anthropic": "search",
     "gemini": "memory",
     "gemini_search": "search",
 }
+
+# Every search lane is told this, and then has to show a search in its own
+# response. Offering a search tool is not enough: on 2026-10-26 a lane that was
+# only offered one answered "I couldn't find Fowned in the workspace".
+SEARCH_FIRST = ("You are answering a member of the public. Always answer by searching the live "
+                "web first, then answer from what you found, with source links.")
+
+
+class NoSearchError(RuntimeError):
+    """The lane answered without a live web search. Retried, then UNMEASURED."""
+
+
+def _require_search(searches: int, text: str, lane: str) -> str:
+    if not searches:
+        raise NoSearchError(f"{lane}: no live web search ran, not scored")
+    if not text.strip():
+        raise NoSearchError(f"{lane}: searched ({searches}) but returned no answer, not scored")
+    return text
 
 # Last month of training data, for memory platforms only. A site registered
 # after it cannot be in the model; anything the model says about it is a guess.
@@ -121,13 +140,13 @@ def _registration_date(domain: str, fetch=None) -> str | None:
 
 
 def _query_openai(query: str) -> str:
-    """Query OpenAI and return the full response text.
+    """Query OpenAI with a forced live web search and return the answer text.
 
-    DESIGN NOTE: visibility tests TRAINING-DATA brand knowledge — does the
-    model know about this brand without looking it up? Forcing web_search
-    would corrupt the measurement (the model would summarize the brand's
-    homepage instead of revealing what it actually knows). The web_search
-    tool is OFFERED but not forced; the model uses it if it's uncertain.
+    DESIGN NOTE (changed 2026-10-27, operator decision): visibility measures
+    what a buyer sees in ChatGPT with search on, so every answer must come
+    from a search. tool_choice forces the tool and the response must contain
+    a web_search_call, or the call raises NoSearchError. Training-data recall
+    is the separate, labelled "memory" surface (_query_gemini).
     """
     from openai import OpenAI
     # 90s per-call timeout — without it, OpenAI's web_search backend can
@@ -138,23 +157,26 @@ def _query_openai(query: str) -> str:
         model="gpt-4.1",
         temperature=0,
         tools=[{"type": "web_search_preview"}],
+        tool_choice={"type": "web_search_preview"},
+        instructions=SEARCH_FIRST,
         input=query,
     )
-    text = ""
+    text, searches = "", 0
     for item in response.output:
-        if item.type == "message":
+        if item.type == "web_search_call":
+            searches += 1
+        elif item.type == "message":
             for content in item.content:
                 if content.type == "output_text":
                     text += content.text
-    return text
+    return _require_search(searches, text, "openai")
 
 
 def _query_perplexity(query: str) -> str:
     """Query Perplexity and return the full response text.
 
-    Perplexity always searches by definition (sonar model). For visibility,
-    this is acceptable — Perplexity's "what does the web currently say" is
-    a reasonable proxy for visibility on engines designed around web search.
+    Perplexity's sonar model always searches; the sources it returns are the
+    proof. An answer with no sources raises NoSearchError like any other lane.
     """
     import requests as req
     api_key = os.environ.get("PERPLEXITY_API_KEY")
@@ -166,17 +188,17 @@ def _query_perplexity(query: str) -> str:
     )
     resp.raise_for_status()
     data = resp.json()
-    if data.get("choices"):
-        return data["choices"][0].get("message", {}).get("content", "")
-    return ""
+    text = data["choices"][0].get("message", {}).get("content", "") if data.get("choices") else ""
+    searches = len(data.get("search_results") or data.get("citations") or [])
+    return _require_search(searches, text or "", "perplexity")
 
 
 def _query_anthropic(query: str) -> str:
-    """Query Anthropic and return the full response text.
+    """Query Anthropic with live web search required and return the answer text.
 
-    Same design note as _query_openai: web_search OFFERED but not forced
-    — visibility tests training knowledge. Claude is conservative about
-    invoking web_search, so most responses come from training data.
+    Same design note as _query_openai. tool_choice forces the search and the
+    response must contain a web_search server_tool_use block, or the call
+    raises NoSearchError (left to itself, Claude rarely searched).
     """
     from anthropic import Anthropic
     client = Anthropic(timeout=90.0)
@@ -185,26 +207,29 @@ def _query_anthropic(query: str) -> str:
     response = client.messages.create(
         model="claude-haiku-5-5",
         max_tokens=1024,
-        thinking={"type": "disabled"},
+        # No thinking param: forced tool_choice returns no thinking (as citation_auto).
+        system=SEARCH_FIRST,
         tools=[{"type": "web_search_20250305", "name": "web_search", "max_uses": 3}],
+        tool_choice={"type": "tool", "name": "web_search"},
         messages=[{"role": "user", "content": query}],
     )
     if response.stop_reason == "refusal":
         raise RuntimeError("CLAUDE_REFUSAL")
-    text = ""
+    text, searches = "", 0
     for block in response.content:
-        if block.type == "text":
+        if block.type == "server_tool_use" and getattr(block, "name", "") == "web_search":
+            searches += 1
+        elif block.type == "text":
             text += block.text
-    return text
+    return _require_search(searches, text, "anthropic")
 
 
 def _query_gemini(query: str) -> str:
     """Query Google Gemini and return the full response text.
 
-    Same design note as _query_openai: visibility tests TRAINING-DATA brand
-    knowledge. Gemini's google_search grounding tool is NOT enabled here so
-    the response reflects what the model knows, not what the search index
-    currently says. Citation tests in citation_auto.py do enable grounding.
+    The one memory lane: no search tool, so the answer is what the model
+    learned in training. It is reported as its own "memory" surface and never
+    counted in the headline, which is search answers only.
 
     60s per-call timeout (added 2026-05-21): without it, a hung Gemini
     connection stalls the whole visibility test indefinitely. The other 3
@@ -228,7 +253,8 @@ def _query_gemini(query: str) -> str:
 
 def _query_gemini_search(query: str) -> str:
     """Gemini with Google Search grounding: what the Gemini app and AI Mode
-    read, as opposed to _query_gemini's training-data answer."""
+    read, as opposed to _query_gemini's training-data answer. The grounding
+    metadata must list the searches it ran, or the call raises NoSearchError."""
     from google import genai
     from google.genai import types
 
@@ -239,7 +265,9 @@ def _query_gemini_search(query: str) -> str:
         config=types.GenerateContentConfig(
             temperature=0, tools=[types.Tool(google_search=types.GoogleSearch())]),
     )
-    return response.text or ""
+    gm = response.candidates[0].grounding_metadata if response.candidates else None
+    searches = len((gm and gm.web_search_queries) or [])
+    return _require_search(searches, response.text or "", "gemini_search")
 
 
 QUERY_FUNCTIONS = {
@@ -307,7 +335,7 @@ _DISCLAIM = re.compile(
     r"not familiar with|i'?m not aware of|i am not aware of"
     r"|(?:don'?t|do not|doesn'?t|does not) (?:show|contain|have|appear|seem|provide|mention)[^.]{0,40}"
     r"(?:information|results|specific|website|record|detail)"
-    r"|(?:couldn'?t|could not|wasn'?t able to|was not able to|unable to|am not able to) (?:find|identify|locate|determine)"
+    r"|(?:couldn'?t|could not|wasn'?t able to|was not able to|unable to|am not able to) (?:find|identify|locate|determine|confirm)"
     r"|did not (?:yield|return) any (?:specific |relevant )?(?:results|information)"
     r"|no (?:widely )?(?:recognized|known|specific|reliable|public|direct) (?:information|company|entity|organization|record)"
     r"|no information (?:is )?(?:available|exists|found)"
@@ -333,16 +361,82 @@ def _disclaims(text: str) -> bool:
     return bool(_DISCLAIM.search(text[:_DISCLAIM_WINDOW]))
 
 
+def _stem(word: str) -> str:
+    """Crude suffix strip so "calls", "calling" and "callers" all read "call".
+    Words are compared whole after stemming, so "GEO" never matches "geography"."""
+    for suf in ("ings", "ing", "ers", "er", "ed", "es", "s"):
+        if word.endswith(suf) and len(word) - len(suf) >= 3 and not word.endswith("ss"):
+            word = word[: -len(suf)]
+            break
+    return word[:-1] if word.endswith("e") and len(word) > 3 else word
+
+
+def _stems(t: str) -> list[str]:
+    return [_stem(w) for w in re.sub(r"[^a-z0-9]+", " ", t.lower()).split()]
+
+
 def _fact_found(text: str, fact: str) -> bool:
-    """One word must match as a whole word ("GEO" is not "geography"); a
-    phrase must start on a word boundary ("cold call" matches "cold callers").
-    Hyphens and other punctuation count as spaces ("cold-calling")."""
-    norm = lambda t: " ".join(re.sub(r"[^a-z0-9]+", " ", t.lower()).split())
-    f = re.escape(norm(fact))
-    if not f:
+    """Every word of the fact appears, after stemming, within a few words of
+    each other (one extra word allowed), in any order. "cold calling" matches "cold calls" and
+    "cold-callers"; "AI visibility" matches "visibility in AI search".
+    Matching the fact letter for letter on 2026-10-26 flagged correct answers
+    ("makes cold calls, books meetings") as MISDESCRIBED."""
+    want = _stems(fact)
+    if not want:
         return False
-    pattern = rf"\b{f}s?\b" if " " not in f else rf"\b{f}"
-    return bool(re.search(pattern, norm(text)))
+    words = _stems(text)
+    need, span = set(want), len(want) + 1
+    return any(words[i] in need and need <= set(words[i:i + span]) for i in range(len(words)))
+
+
+_STATES = {
+    "AL": "Alabama", "AK": "Alaska", "AZ": "Arizona", "AR": "Arkansas", "CA": "California",
+    "CO": "Colorado", "CT": "Connecticut", "DE": "Delaware", "FL": "Florida", "GA": "Georgia",
+    "HI": "Hawaii", "ID": "Idaho", "IL": "Illinois", "IN": "Indiana", "IA": "Iowa", "KS": "Kansas",
+    "KY": "Kentucky", "LA": "Louisiana", "ME": "Maine", "MD": "Maryland", "MA": "Massachusetts",
+    "MI": "Michigan", "MN": "Minnesota", "MS": "Mississippi", "MO": "Missouri", "MT": "Montana",
+    "NE": "Nebraska", "NV": "Nevada", "NH": "New Hampshire", "NJ": "New Jersey", "NM": "New Mexico",
+    "NY": "New York", "NC": "North Carolina", "ND": "North Dakota", "OH": "Ohio", "OK": "Oklahoma",
+    "OR": "Oregon", "PA": "Pennsylvania", "RI": "Rhode Island", "SC": "South Carolina",
+    "SD": "South Dakota", "TN": "Tennessee", "TX": "Texas", "UT": "Utah", "VT": "Vermont",
+    "VA": "Virginia", "WA": "Washington", "WV": "West Virginia", "WI": "Wisconsin", "WY": "Wyoming",
+}
+
+
+def _states_named(text: str) -> set[str]:
+    """US states an answer places something in: full names, or "City, ST"."""
+    found = {ab for ab, name in _STATES.items() if re.search(rf"\b{name}\b", text)}
+    found |= set(re.findall(r"\b[A-Z][a-z]+,\s*(" + "|".join(_STATES) + r")\b", text))
+    # "West Virginia" contains "Virginia"; drop the shorter name when it is only inside the longer.
+    if "WV" in found and not re.search(r"(?<!West )\bVirginia\b", text):
+        found.discard("VA")
+    return found
+
+
+def _wrong_entity(text: str, query: str, location: str | None, namesakes: list[str] | None,
+                  domain: str) -> dict:
+    """Is the answer about a different business with the same name?
+
+    True when the answer places the brand in another US state, or names a
+    known namesake (another business, or a place only that business is in),
+    and says nothing that ties it to this business: its state written out in
+    full, its city with no other state, or its domain when the question did
+    not already contain it. A bare "Sacramento, CA" does not tie it; answers
+    use that form to list other companies to rule out. On 2026-10-26, 17
+    answers about a Minnesota "Otto & Sons" counted as recognition of the
+    Antioch, CA contractor.
+    """
+    city, _, st = (location or "").partition(",")
+    city, st = city.strip(), st.strip().upper()
+    st = st if st in _STATES else next((a for a, n in _STATES.items() if n.upper() == st), "")
+    states = _states_named(text)
+    other_states = sorted(states - {st}) if st else []
+    found = [n for n in (namesakes or []) if _named(text, n)]
+    anchored = (bool(st) and _named(text, _STATES[st])) \
+        or (bool(city) and _named(text, city) and not other_states) \
+        or (domain.lower() in text.lower() and domain.lower() not in query.lower())
+    return {"other_states": other_states, "namesakes": found,
+            "wrong_entity": bool(other_states or found) and not anchored}
 
 
 def _names_entity(text: str, domain: str, brand_name: str, owner_name: str | None) -> bool:
@@ -358,12 +452,18 @@ def check_brand_recognition(
     owner_name: str | None = None,
     facts: list[str] | None = None,
     prompted: bool = False,
+    *,
+    query: str = "",
+    location: str | None = None,
+    namesakes: list[str] | None = None,
 ) -> dict:
     """Check if the response shows brand recognition.
 
     Three mention signals: domain, brand (space-tolerant), owner.
     Levels: KNOWN (2+ signals) / PARTIALLY_KNOWN (1) / UNKNOWN (0), plus
-    MISDESCRIBED when the brand is named but none of `facts` appears.
+    MISDESCRIBED when the brand is named but none of `facts` appears, and
+    WRONG_ENTITY when the answer is about another business with the same name
+    (see _wrong_entity; needs `location` or `namesakes`). Neither is visible.
     When `prompted` (the question named the brand), an answer that says it
     does not know is UNKNOWN however often it repeats the name.
     described_accurately is None when no facts were given: unchecked, not true.
@@ -377,14 +477,23 @@ def check_brand_recognition(
         "owner_mentioned": _brand_mentioned(response_text, owner_name) if owner_name else False,
         "described_accurately": None,
         "disclaimed": prompted and _disclaims(response_text),
+        "wrong_entity": None,
     }
 
     mention_count = sum([signals["domain_mentioned"], signals["brand_mentioned"], signals["owner_mentioned"]])
     if facts and mention_count:
         signals["described_accurately"] = any(_fact_found(response_text, f) for f in facts)
 
+    if mention_count and (location or namesakes):
+        collision = _wrong_entity(response_text, query, location, namesakes, domain_clean)
+        signals["wrong_entity"] = collision["wrong_entity"]
+        signals["other_states"] = collision["other_states"]
+        signals["namesakes_named"] = collision["namesakes"]
+
     if mention_count == 0 or signals["disclaimed"]:
         level = "UNKNOWN"
+    elif signals["wrong_entity"]:
+        level = "WRONG_ENTITY"
     elif signals["described_accurately"] is False and prompted:
         level = "MISDESCRIBED"
     elif mention_count >= 2:
@@ -568,6 +677,8 @@ def score_response(
     products: list[str] | None = None,
     competitors: list[str] | None = None,
     signal: str | None = None,
+    location: str | None = None,
+    namesakes: list[str] | None = None,
 ) -> dict:
     """Score one answer against the question that produced it.
 
@@ -584,7 +695,8 @@ def score_response(
     """
     prompted = _names_entity(query, domain, brand, owner)
     check_facts = None if signal == "owner_recognition" else facts
-    brand_check = check_brand_recognition(response_text, domain, brand, owner, check_facts, prompted)
+    brand_check = check_brand_recognition(response_text, domain, brand, owner, check_facts, prompted,
+                                          query=query, location=location, namesakes=namesakes)
 
     fresh_concepts = [c for c in (concepts or []) if not _concept_match(query, c)]
     concept_check = check_concept_attribution(response_text, fresh_concepts)
@@ -781,6 +893,7 @@ def run_visibility_test(
     facts: list[str] | None = None,
     runs: int = 1,
     registered: str | None = None,
+    namesakes: list[str] | None = None,
 ) -> dict:
     """Run AI visibility test across available platforms.
 
@@ -802,6 +915,9 @@ def run_visibility_test(
         runs: Repeat the whole set N times; answers vary run to run
         registered: Domain registration date (YYYY-MM-DD); looked up over
             RDAP when a memory platform runs and this is not given
+        namesakes: Other businesses with the same name (or words only they
+            use); an answer about one is WRONG_ENTITY, not recognition.
+            `location` does the same for a namesake in another state.
 
     Returns:
         Visibility results dict
@@ -906,7 +1022,8 @@ def run_visibility_test(
             scored = score_response(
                 response_text, q["query"], q["category"], domain=domain, brand=brand_name,
                 owner=owner_name, facts=facts, concepts=effective_concepts,
-                products=effective_products, competitors=competitors, signal=q["signal"])
+                products=effective_products, competitors=competitors, signal=q["signal"],
+                location=location, namesakes=namesakes)
             brand_check = scored["brand_recognition"]
             rec_check = scored["recommendation"]
             visible = scored["visible"]
@@ -932,8 +1049,8 @@ def run_visibility_test(
             }
 
             status = "VISIBLE" if visible else "NOT_VISIBLE"
-            if brand_check["level"] == "MISDESCRIBED":
-                status = "MISDESCRIBED"
+            if brand_check["level"] in ("MISDESCRIBED", "WRONG_ENTITY"):
+                status = brand_check["level"]
             elif scored.get("guess_discounted"):
                 status = "GUESS (model older than site)"
             elif brand_check["level"] == "KNOWN":
@@ -954,19 +1071,23 @@ def run_visibility_test(
 
     all_results = results_by_idx
 
+    # The headline is search answers only. A memory lane is reported under
+    # by_surface and by_platform, never mixed in (operator, 2026-10-27).
+    headline = [r for r in all_results if r.get("surface") != "memory"]
+
     # Compute summary
-    total = len(all_results)
-    errors = sum(1 for r in all_results if "error" in r)
+    total = len(headline)
+    errors = sum(1 for r in headline if "error" in r)
     testable = total - errors
-    visible_count = sum(1 for r in all_results if r.get("visible"))
-    known_count = sum(1 for r in all_results if r.get("brand_recognition", {}).get("level") == "KNOWN")
-    recommended_count = sum(1 for r in all_results if r.get("recommendation", {}).get("recommended"))
+    visible_count = sum(1 for r in headline if r.get("visible"))
+    known_count = sum(1 for r in headline if r.get("brand_recognition", {}).get("level") == "KNOWN")
+    recommended_count = sum(1 for r in headline if r.get("recommendation", {}).get("recommended"))
 
     visibility_rate = visible_count / testable if testable > 0 else 0
 
     # Per-category breakdown
     categories = {}
-    for r in all_results:
+    for r in headline:
         cat = r.get("category", "unknown")
         if cat not in categories:
             categories[cat] = {"visible": 0, "total": 0, "errored": 0}
@@ -1056,23 +1177,27 @@ def run_visibility_test(
     for platform_key in active:
         surf = PLATFORM_SURFACE[platform_key]
         b = by_surface.setdefault(surf, {"tests": 0, "testable": 0, "visible": 0, "misdescribed": 0,
-                                         "model_predates_site": None})
+                                         "wrong_entity": 0, "model_predates_site": None})
         rows = [r for r in all_results if r["platform"] == PLATFORM_NAMES[platform_key]]
         b["tests"] += len(rows)
         b["testable"] += sum(1 for r in rows if "error" not in r)
         b["visible"] += sum(1 for r in rows if r.get("visible"))
         b["misdescribed"] += sum(1 for r in rows
                                  if r.get("brand_recognition", {}).get("level") == "MISDESCRIBED")
+        b["wrong_entity"] += sum(1 for r in rows
+                                 if r.get("brand_recognition", {}).get("level") == "WRONG_ENTITY")
         if _predates(platform_key) is not None:
             b["model_predates_site"] = bool(b["model_predates_site"]) or _predates(platform_key)
 
     confidence = "HIGH" if runs >= 10 else "MODERATE" if runs >= 3 else "LOW"
-    misdescribed_count = sum(1 for r in all_results
+    misdescribed_count = sum(1 for r in headline
                              if r.get("brand_recognition", {}).get("level") == "MISDESCRIBED")
+    wrong_entity_count = sum(1 for r in headline
+                             if r.get("brand_recognition", {}).get("level") == "WRONG_ENTITY")
 
     # Share of voice: on questions that did not name the brand, how often the
     # brand was named next to how often each competitor was.
-    open_rows = [r for r in all_results if "error" not in r and r["category"] != "brand_recognition"]
+    open_rows = [r for r in headline if "error" not in r and r["category"] != "brand_recognition"]
     comp_counts = {c: sum(1 for r in open_rows if c in r["competitors_named"]) for c in (competitors or [])}
     brand_mentions = sum(1 for r in open_rows if r["brand_named_unprompted"])
     all_mentions = brand_mentions + sum(comp_counts.values())
@@ -1106,6 +1231,9 @@ def run_visibility_test(
         "runs": runs,
         "confidence_label": confidence,
         "misdescribed_count": misdescribed_count,
+        "wrong_entity_count": wrong_entity_count,
+        "entity_checked": bool(location or namesakes),
+        "headline_surface": "search",
         "accuracy_checked": bool(facts),
         "share_of_voice": share_of_voice,
         "unstable_pairs": unstable_pairs,
@@ -1137,13 +1265,17 @@ def run_visibility_test(
     print(f"  Verdict: {verdict} (confidence: {confidence}, {runs} run(s))")
     if misdescribed_count:
         print(f"  WARNING: brand MISDESCRIBED in {misdescribed_count} answer(s); read response_text in the raw file")
+    if wrong_entity_count:
+        print(f"  WARNING: {wrong_entity_count} answer(s) describe a different business with the same name")
+    print(f"  Headline counts search answers only; a memory lane is listed below, apart.")
     if not facts:
         print(f"  Accuracy: UNCHECKED (no --facts)")
     for surf, b in by_surface.items():
         note = ""
         if b["model_predates_site"]:
             note = f"  (model trained before the site existed, registered {registered}; answers are guesses)"
-        print(f"  {surf:16s} visible {b['visible']}/{b['testable']}, misdescribed {b['misdescribed']}{note}")
+        print(f"  {surf:16s} visible {b['visible']}/{b['testable']}, misdescribed {b['misdescribed']}, "
+              f"wrong business {b['wrong_entity']}{note}")
     print(f"")
     print(f"  PER-CATEGORY SCORES (the load-bearing numbers):")
     cat_labels = {
@@ -1196,6 +1328,7 @@ Examples:
 Visibility Signals (different from citations):
   KNOWN          AI recognizes the brand (accuracy checked only with --facts)
   MISDESCRIBED   AI names the brand but its description matches none of --facts
+  WRONG_ENTITY   AI describes another business with the same name (--location, --namesakes)
   RECOMMENDED    AI recommends the brand/product when asked for resources
   VISIBLE        AI mentions brand/concepts without direct recommendation
   NOT_VISIBLE    AI shows no awareness of the brand
@@ -1223,6 +1356,9 @@ Coverage: live API queries, varies by platform
     test_p.add_argument("--services", nargs="*", help="What the business sells (required for local/b2b)")
     test_p.add_argument("--location", help="City, state (required for --vertical local)")
     test_p.add_argument("--competitors", nargs="*", help="Competitor names, for share of voice")
+    test_p.add_argument("--namesakes", nargs="*",
+                        help="Other businesses with the same name, or places only they are in (e.g. FOWND, Twin Cities); "
+                             "an answer about one is WRONG_ENTITY, not recognition")
     test_p.add_argument("--runs", type=int, default=1,
                         help="Repeat the full set N times (3 = MODERATE confidence, 10 = HIGH)")
     test_p.add_argument("--registered",
@@ -1258,7 +1394,7 @@ Coverage: live API queries, varies by platform
                 args.products, args.concepts, args.output, args.platforms,
                 vertical=args.vertical, services=args.services, location=args.location,
                 competitors=args.competitors, facts=args.facts, runs=args.runs,
-                registered=args.registered,
+                registered=args.registered, namesakes=args.namesakes,
             )
         except ValueError as e:
             parser.error(str(e))
