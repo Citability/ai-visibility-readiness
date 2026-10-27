@@ -99,9 +99,15 @@ def _evidence_url(api: str, params: dict[str, Any]) -> str:
 def _same_name(title: str, term: str) -> bool:
     """'Test Brand (company)' names 'test brand'; 'Riya Sen' does not name 'chudi.dev'."""
     def norm(s: str) -> str:
+        s = re.sub(r"(\s*\([^)]*\))+\s*$", "", s)
         s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
         return re.sub(r"[^a-z0-9]", "", s.lower())
-    return bool(norm(term)) and norm(re.sub(r"\s*\([^)]*\)\s*$", "", title)) == norm(term)
+    return bool(norm(term)) and norm(title) == norm(term)
+
+
+def _is_disambiguation(hit: dict) -> bool:
+    return ("disambiguation" in hit.get("title", "").lower()
+            or "may refer to" in (hit.get("snippet") or "").lower())
 
 
 def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
@@ -160,7 +166,8 @@ def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
             })
             continue
 
-        top = next((h for h in hits if _same_name(h.get("title", ""), term)), None)
+        named = [h for h in hits if _same_name(h.get("title", ""), term)]
+        top = next((h for h in named if not _is_disambiguation(h)), named[0] if named else None)
         if top is None:
             result["evidence"].append({
                 "term": term,
@@ -174,10 +181,7 @@ def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
         title = top.get("title", "")
         snippet = (top.get("snippet") or "")[:240]
         page_url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
-        is_disambig = (
-            "disambiguation" in title.lower()
-            or "may refer to" in snippet.lower()
-        )
+        is_disambig = _is_disambiguation(top)
         result["evidence"].append({
             "term": term,
             "found": True,

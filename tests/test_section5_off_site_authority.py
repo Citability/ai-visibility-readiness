@@ -444,3 +444,20 @@ def test_wikipedia_accented_title_matches_unaccented_term():
         result = s5.check_wikipedia("Jose Garcia")
     assert result["passed"] is True
     assert result["evidence"][0]["title"] == "José García"
+
+
+def test_wikipedia_qualifiers_dropped_on_both_sides():
+    assert s5._same_name("Test (A)", "Test (A)") is True
+    assert s5._same_name("Test (A) (B)", "Test") is True
+    assert s5._same_name("Test Brand", "Test Brand (company)") is True
+
+
+def test_wikipedia_real_article_below_a_disambiguation_page_counts():
+    hits = {"query": {"search": [
+        {"title": "Test Brand (disambiguation)", "snippet": "Test Brand may refer to:"},
+        {"title": "Test Brand (company)", "snippet": "A company."},
+    ]}}
+    with _wikipedia_only(hits):
+        result = s5.check_wikipedia("Test Brand")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "Test Brand (company)"
