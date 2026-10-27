@@ -198,7 +198,7 @@ def _two_gemini_run(tmp_path, monkeypatch, **kw):
 
 def test_memory_and_search_answers_are_counted_apart(tmp_path, monkeypatch):
     summary, rows = _two_gemini_run(tmp_path, monkeypatch, registered="2026-08-25")
-    assert {r["platform"]: r["surface"] for r in rows} == {"Gemini": "memory", "Gemini (Search)": "search"}
+    assert {r["platform"]: r["surface"] for r in rows} == {va.PLATFORM_NAMES["gemini"]: "memory", "Gemini (Search)": "search"}
     by = summary["by_surface"]
     assert by["memory"]["misdescribed"] > 0
     assert by["search"]["misdescribed"] == 0
@@ -354,3 +354,178 @@ def test_the_client_template_never_prints_none_percent():
     assert fm._vis_line({"visible": 0, "total": 19, "errored": 19, "testable": 0, "rate_pct": None}) \
         .startswith("UNMEASURED")
     assert fm._vis_line({}) == "(pending)"
+
+
+# --- 2026-10-27: same-name businesses, stemmed facts, required search ---
+# Real answers from the search-required run of 2026-10-26.
+
+def test_a_minnesota_otto_and_sons_is_the_wrong_business_not_recognition():
+    text = ("Otto & Sons Construction is a family-owned general contractor based in Monticello, "
+            "Minnesota, serving the Twin Cities area with remodels and new homes.")
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO,
+              location="Antioch, CA")
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+    assert r["brand_recognition"]["signals"]["other_states"] == ["MN"]
+    assert r["visible"] is False
+
+
+def test_an_answer_that_names_both_businesses_still_counts():
+    text = ("There are two: Otto & Sons in Monticello, Minnesota, and Otto & Sons Construction, a "
+            "general contractor in Antioch, California.")
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO,
+              location="Antioch, CA")
+    assert r["brand_recognition"]["level"] in ("KNOWN", "PARTIALLY_KNOWN")
+
+
+def test_the_right_city_in_the_wrong_state_is_still_the_wrong_business():
+    text = "Otto & Sons Construction is a general contractor in Antioch, Tennessee."
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO,
+              location="Antioch, CA")
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+
+
+def test_the_domain_echoed_from_the_question_does_not_prove_the_right_business():
+    text = "ottoandsonsco.com belongs to Otto & Sons, a builder in Minneapolis, MN."
+    r = score(text, "What is ottoandsonsco.com?", "brand_recognition", OTTO, location="Antioch, CA")
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+
+
+def test_another_company_ruled_out_in_the_target_state_does_not_tie_the_answer():
+    text = ("Otto & Sons Construction, LLC appears to be a residential general contractor in "
+            "Minnesota, serving the Twin Cities area. Don't confuse it with Otto Construction in "
+            "Sacramento, CA (founded 1947, larger commercial work).")
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO,
+              location="Antioch, CA")
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+
+
+def test_the_target_state_in_full_still_ties_the_answer():
+    text = ("The search results point to Otto & Sons Construction, a California general "
+            "contractor. A Minnesota firm with a similar name also exists.")
+    r = score(text, "Who created ottoandsonsco.com?", "brand_recognition", OTTO,
+              location="Antioch, CA")
+    assert r["brand_recognition"]["level"] != "WRONG_ENTITY"
+
+
+def test_a_place_only_the_namesake_is_in_marks_the_wrong_business():
+    text = ("Otto & Sons Construction, LLC is a family-owned residential building contractor "
+            "based in the Twin Cities Metro area, specializing in remodeling.")
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO,
+              location="Antioch, CA", namesakes=["Twin Cities", "Minneapolis"])
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+
+
+def test_a_named_namesake_is_the_wrong_business():
+    text = ("\u201cFowned\u201d appears to refer to **FOWND**, a healthcare technology company for physical "
+            "therapists. [FOWND](https://www.fownd.care/)")
+    r = score(text, "What does Fowned do?", "brand_recognition", FOWNED, namesakes=["FOWND"])
+    assert r["brand_recognition"]["level"] == "WRONG_ENTITY"
+
+
+def test_without_location_or_namesakes_nothing_is_called_wrong_business():
+    text = "Otto & Sons Construction is a general contractor in Monticello, Minnesota."
+    r = score(text, "What does Otto & Sons Construction do?", "brand_recognition", OTTO)
+    assert r["brand_recognition"]["signals"]["wrong_entity"] is None
+    assert r["brand_recognition"]["level"] in ("KNOWN", "PARTIALLY_KNOWN")
+
+
+def test_correct_answers_in_other_word_forms_are_not_misdescribed():
+    thru = dict(THRU, facts=["cold calling", "cold callers"])
+    for text in ("ThruLead is a B2B outbound sales and meeting-booking service. It builds targeted "
+                 "prospect lists, makes cold calls, books meetings directly on clients' calendars.",
+                 "ThruLead runs cold-calling campaigns.",
+                 "ThruLead provides U.S. cold callers for B2B teams."):
+        r = score(text, "What does ThruLead do?", "brand_recognition", thru)
+        assert r["brand_recognition"]["level"] != "MISDESCRIBED", text
+    r = score("Fowned.live appears to be a marketing service focused on improving visibility in AI "
+              "search tools such as ChatGPT.", "What is fowned.live?", "brand_recognition", FOWNED)
+    assert r["brand_recognition"]["level"] != "MISDESCRIBED"
+
+
+def test_stemming_does_not_turn_a_short_fact_into_a_prefix_match():
+    assert not va._fact_found("Geography and geology services", "GEO")
+    assert va._fact_found("We do GEO for brands", "GEO")
+    assert not va._fact_found("They sell cold drinks and take calls later in the week, far apart.",
+                              "cold calling")
+
+
+def test_could_not_confirm_is_a_disclaim():
+    text = ("I couldn't confirm what ottoandsonsco.com is. None of my searches returned the site itself. "
+            "The closest lead is the name Otto & Sons, a former name of OSI Group, a meat company.")
+    r = score(text, "What is ottoandsonsco.com?", "brand_recognition", OTTO)
+    assert r["brand_recognition"]["level"] == "UNKNOWN"
+
+
+class _Obj:
+    def __init__(self, **kw):
+        self.__dict__.update(kw)
+
+
+def test_every_search_lane_refuses_an_answer_with_no_search(monkeypatch):
+    import pytest
+    with pytest.raises(va.NoSearchError):
+        va._require_search(0, "Fowned is a GEO agency.", "x")
+    with pytest.raises(va.NoSearchError):
+        va._require_search(2, "  ", "x")
+    assert va._require_search(1, "ok", "x") == "ok"
+    assert all(va.PLATFORM_SURFACE[p] == "search" for p in ("openai", "anthropic", "perplexity", "gemini_search"))
+
+
+def test_the_openai_lane_forces_search_and_checks_for_it(monkeypatch):
+    import sys as _sys, types, pytest
+    seen = {}
+
+    def make(output):
+        class Responses:
+            def create(self, **kw):
+                seen.update(kw)
+                return _Obj(output=output)
+
+        class OpenAI:
+            def __init__(self, **kw):
+                self.responses = Responses()
+        return types.SimpleNamespace(OpenAI=OpenAI)
+
+    msg = _Obj(type="message", content=[_Obj(type="output_text", text="ThruLead makes cold calls.")])
+    monkeypatch.setitem(_sys.modules, "openai", make([_Obj(type="web_search_call"), msg]))
+    assert va._query_openai("What does ThruLead do?") == "ThruLead makes cold calls."
+    assert seen["tool_choice"] == {"type": "web_search_preview"}
+    monkeypatch.setitem(_sys.modules, "openai", make([msg]))
+    with pytest.raises(va.NoSearchError):
+        va._query_openai("What does ThruLead do?")
+
+
+def test_the_claude_lane_needs_a_web_search_block(monkeypatch):
+    import sys as _sys, types, pytest
+
+    def make(content):
+        class Messages:
+            def create(self, **kw):
+                return _Obj(stop_reason="end_turn", content=content)
+
+        class Anthropic:
+            def __init__(self, **kw):
+                self.messages = Messages()
+        return types.SimpleNamespace(Anthropic=Anthropic)
+
+    text = _Obj(type="text", text="ThruLead makes cold calls.")
+    monkeypatch.setitem(_sys.modules, "anthropic", make([_Obj(type="server_tool_use", name="web_search"), text]))
+    assert va._query_anthropic("q") == "ThruLead makes cold calls."
+    monkeypatch.setitem(_sys.modules, "anthropic", make([text]))
+    with pytest.raises(va.NoSearchError):
+        va._query_anthropic("q")
+
+
+def test_a_no_search_answer_is_unmeasured_and_memory_stays_out_of_the_headline(tmp_path, monkeypatch):
+    def no_search(q):
+        raise va.NoSearchError("openai: no live web search ran, not scored")
+    monkeypatch.setattr(va, "_check_keys", lambda: {"openai": True, "perplexity": False, "anthropic": False,
+                                                    "gemini": True, "gemini_search": False})
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "openai", no_search)
+    monkeypatch.setitem(va.QUERY_FUNCTIONS, "gemini", lambda q: KNOWN_ANSWER)
+    monkeypatch.setattr(va.time, "sleep", lambda s: None)
+    summary = va.run_visibility_test("fowned.live", "Fowned", topics=None, output_dir=str(tmp_path),
+                                     facts=FOWNED["facts"], registered="2019-01-01")
+    assert summary["verdict"] == "UNMEASURED"
+    assert summary["by_surface"]["memory"]["visible"] > 0
+    assert summary["visible_count"] == 0 and summary["testable"] == 0

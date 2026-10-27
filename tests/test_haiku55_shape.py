@@ -86,10 +86,12 @@ def test_fan_out_shape_and_refusal(monkeypatch, tmp_path):
 
 
 def test_visibility_query_anthropic_shape_text_and_refusal(monkeypatch):
-    calls = _fake_anthropic(monkeypatch, _resp(THINKING, _text("hello")))
+    search = types.SimpleNamespace(type="server_tool_use", name="web_search")
+    calls = _fake_anthropic(monkeypatch, _resp(search, _text("hello")))
     assert visibility_auto._query_anthropic("q") == "hello"
     _assert_shape(calls[0])
-    assert calls[0]["thinking"] == {"type": "disabled"}
+    assert calls[0]["tool_choice"] == {"type": "tool", "name": "web_search"}
+    assert "thinking" not in calls[0]  # forced tool_choice path
 
     _fake_anthropic(monkeypatch, _resp(stop_reason="refusal"))
     with pytest.raises(RuntimeError):
