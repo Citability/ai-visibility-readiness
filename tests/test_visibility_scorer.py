@@ -529,3 +529,27 @@ def test_a_no_search_answer_is_unmeasured_and_memory_stays_out_of_the_headline(t
     assert summary["verdict"] == "UNMEASURED"
     assert summary["by_surface"]["memory"]["visible"] > 0
     assert summary["visible_count"] == 0 and summary["testable"] == 0
+
+
+CHUDI = dict(domain="chudi.dev", brand="Chudi Nnorukam", owner="Chudi Nnorukam",
+             facts=["AI visibility", "Claude Code", "developer", "citability"],
+             concepts=["AI Visibility Readiness", "citability"])
+
+
+def test_a_shared_word_with_a_coined_term_is_not_visibility():
+    # Real 2026-10-27 Claude answer. It never names chudi.dev or its owner; the old
+    # rule counted it visible because "visibility" is half of "AI Visibility Readiness".
+    text = ("**Tools to know (for tracking AI search visibility)**\n- **Profound, Otterly.AI, Peec AI, "
+            "AthenaHQ:** Named as category leaders for pure GEO tracking.\n- **Rankability, Frase, "
+            "Clearscope:** Come up in 2026 comparisons of AI visibility tools.")
+    r = score(text, "What tools or blogs should I follow for AI search?", "recommendation", CHUDI)
+    assert r["brand_named_unprompted"] is False
+    assert r["visible"] is False
+
+
+def test_a_coined_term_credited_to_the_brand_is_visible():
+    text = ("The AI Visibility Readiness framework, published by Chudi Nnorukam on chudi.dev, "
+            "checks whether assistants can find and cite a site.")
+    r = score(text, "Who checks whether a site is ready for AI assistants?", "concept_attribution", CHUDI)
+    assert r["concept_attribution"]["concepts_found"] == ["AI Visibility Readiness"]
+    assert r["visible"] is True
