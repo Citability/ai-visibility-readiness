@@ -689,7 +689,8 @@ def score_response(
       brand_recognition questions: the model knows the brand (KNOWN or
         PARTIALLY_KNOWN), not merely repeats it, and does not misdescribe it.
       every other question: the model brings the brand up on its own, or
-        recommends it, or uses its coined concepts unprompted.
+        recommends it. Its coined concepts are reported, but count only
+        alongside the brand, which `named_unprompted` already covers.
     Owner questions ("Who runs X?") answer with people, so `facts` about
     what the business does are not applied to them.
     """
@@ -716,8 +717,11 @@ def score_response(
     if category == "brand_recognition":
         visible = brand_check["level"] in ("KNOWN", "PARTIALLY_KNOWN")
     else:
-        visible = (named_unprompted or rec_check["recommended"]
-                   or concept_check["concept_ratio"] > 0.3)
+        # A coined term counts only when the answer credits it to the brand.
+        # Alone, a shared word passes: "AI visibility tools" is half of "AI
+        # Visibility Readiness", and 19 of 108 chudi.dev answers that never
+        # named the site scored visible that way (2026-10-27).
+        visible = named_unprompted or rec_check["recommended"]
 
     return {
         "visible": visible,
