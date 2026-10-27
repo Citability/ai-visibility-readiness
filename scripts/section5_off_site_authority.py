@@ -29,6 +29,7 @@ import json
 import re
 import sys
 import time
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 from urllib.parse import urlparse
@@ -98,6 +99,7 @@ def _evidence_url(api: str, params: dict[str, Any]) -> str:
 def _same_name(title: str, term: str) -> bool:
     """'Test Brand (company)' names 'test brand'; 'Riya Sen' does not name 'chudi.dev'."""
     def norm(s: str) -> str:
+        s = unicodedata.normalize("NFKD", s).encode("ascii", "ignore").decode()
         return re.sub(r"[^a-z0-9]", "", s.lower())
     return bool(norm(term)) and norm(re.sub(r"\s*\([^)]*\)\s*$", "", title)) == norm(term)
 

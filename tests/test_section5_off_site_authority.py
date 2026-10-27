@@ -436,3 +436,11 @@ def test_wikipedia_matching_title_below_the_top_hit_counts():
         result = s5.check_wikipedia("Chudi Nnorukam")
     assert result["passed"] is True
     assert result["evidence"][0]["title"] == "Chudi Nnorukam"
+
+
+def test_wikipedia_accented_title_matches_unaccented_term():
+    hit = {"query": {"search": [{"title": "José García", "snippet": "A chef."}]}}
+    with _wikipedia_only(hit):
+        result = s5.check_wikipedia("Jose Garcia")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "José García"
