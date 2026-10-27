@@ -390,3 +390,74 @@ def test_phase_scope_note_references_decision_id():
 
 if __name__ == "__main__":
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+# chudi.dev, 2026-10-27: Wikipedia's full-text search for "chudi.dev" put the
+# Riya Sen article first (born Riya "Dev" Varma), and the check passed on it.
+WIKIPEDIA_UNRELATED = {
+    "query": {
+        "search": [
+            {
+                "title": "Riya Sen",
+                "snippet": "Riya Sen (born Riya Dev Varma; 24 January 1981) is an Indian actress.",
+            }
+        ]
+    }
+}
+
+
+def _wikipedia_only(payload):
+    routes = {"en.wikipedia.org/w/api.php": payload}
+    return patch.object(s5.requests, "get", side_effect=_make_dispatcher(routes))
+
+
+def test_wikipedia_hit_about_something_else_does_not_count_as_pass():
+    with _wikipedia_only(WIKIPEDIA_UNRELATED):
+        result = s5.check_wikipedia("chudi.dev")
+    assert result["passed"] is False
+    assert result["evidence"][0]["found"] is False
+    assert result["evidence"][0]["nearest_title"] == "Riya Sen"
+
+
+def test_wikipedia_title_with_a_qualifier_still_counts():
+    hit = {"query": {"search": [{"title": "Test Brand (company)", "snippet": "A company."}]}}
+    with _wikipedia_only(hit):
+        result = s5.check_wikipedia("Test Brand")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "Test Brand (company)"
+
+
+def test_wikipedia_matching_title_below_the_top_hit_counts():
+    hits = {"query": {"search": [
+        {"title": "Riya Sen", "snippet": "An actress."},
+        {"title": "Chudi Nnorukam", "snippet": "An engineer."},
+    ]}}
+    with _wikipedia_only(hits):
+        result = s5.check_wikipedia("Chudi Nnorukam")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "Chudi Nnorukam"
+
+
+def test_wikipedia_accented_title_matches_unaccented_term():
+    hit = {"query": {"search": [{"title": "José García", "snippet": "A chef."}]}}
+    with _wikipedia_only(hit):
+        result = s5.check_wikipedia("Jose Garcia")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "José García"
+
+
+def test_wikipedia_qualifiers_dropped_on_both_sides():
+    assert s5._same_name("Test (A)", "Test (A)") is True
+    assert s5._same_name("Test (A) (B)", "Test") is True
+    assert s5._same_name("Test Brand", "Test Brand (company)") is True
+
+
+def test_wikipedia_real_article_below_a_disambiguation_page_counts():
+    hits = {"query": {"search": [
+        {"title": "Test Brand (disambiguation)", "snippet": "Test Brand may refer to:"},
+        {"title": "Test Brand (company)", "snippet": "A company."},
+    ]}}
+    with _wikipedia_only(hits):
+        result = s5.check_wikipedia("Test Brand")
+    assert result["passed"] is True
+    assert result["evidence"][0]["title"] == "Test Brand (company)"
