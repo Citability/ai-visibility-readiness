@@ -95,11 +95,20 @@ def _evidence_url(api: str, params: dict[str, Any]) -> str:
     return f"{api}?{urlencode(params)}"
 
 
+def _same_name(title: str, term: str) -> bool:
+    """'Test Brand (company)' names 'test brand'; 'Riya Sen' does not name 'chudi.dev'."""
+    def norm(s: str) -> str:
+        return re.sub(r"[^a-z0-9]", "", s.lower())
+    return bool(norm(term)) and norm(re.sub(r"\s*\([^)]*\)\s*$", "", title)) == norm(term)
+
+
 def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
     """Check 7: Wikipedia entry exists for brand OR operator name.
 
-    Pass criterion: at least one query returns a non-redirect, non-disambiguation
-    page. We accept any matching mainspace article title.
+    Pass criterion: a search hit whose title IS the term (case and punctuation
+    aside, a trailing "(company)"-style qualifier dropped) and is not a
+    disambiguation page. Full-text search always returns something: for
+    "chudi.dev" its top hit was the Riya Sen article (born Riya Dev Varma).
     """
     result: dict[str, Any] = {
         "id": "wikipedia-entry-exists",
@@ -121,7 +130,7 @@ def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
             "format": "json",
             "list": "search",
             "srsearch": term,
-            "srlimit": 1,
+            "srlimit": 3,
             "srprop": "snippet",
         }
         try:
@@ -149,7 +158,17 @@ def check_wikipedia(brand: str, owner: str | None = None) -> dict[str, Any]:
             })
             continue
 
-        top = hits[0]
+        top = next((h for h in hits if _same_name(h.get("title", ""), term)), None)
+        if top is None:
+            result["evidence"].append({
+                "term": term,
+                "found": False,
+                "nearest_title": hits[0].get("title", ""),
+                "note": "search hits are about something else; no article title matches the term",
+                "source": _evidence_url(WIKIPEDIA_API, params),
+            })
+            continue
+
         title = top.get("title", "")
         snippet = (top.get("snippet") or "")[:240]
         page_url = f"https://en.wikipedia.org/wiki/{title.replace(' ', '_')}"
