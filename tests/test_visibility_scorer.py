@@ -546,7 +546,8 @@ def test_search_lanes_keep_the_queries_the_engine_actually_ran(monkeypatch):
             self.messages = Messages()
     monkeypatch.setitem(_sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Anthropic))
     assert va._query_anthropic("q").search_queries == ["thrulead reviews"]
-    assert va._require_search(1, "ok", "x").search_queries == []
+    assert va._require_search(1, "ok", "x").search_queries is None  # lane does not expose them
+    assert va._require_search(1, "ok", "x", [None, ["odd"]]).search_queries == []
     looped = va._require_search(3, "ok", "x", ["ThruLead CEO", "ThruLead CEO", "ThruLead founder"])
     assert looped.search_queries == ["ThruLead CEO", "ThruLead founder"]
 

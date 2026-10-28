@@ -110,8 +110,10 @@ def _require_search(searches: int, text: str, lane: str, queries: list[str] | No
     if not text.strip():
         raise NoSearchError(f"{lane}: searched ({searches}) but returned no answer, not scored")
     answer = Answer(text)
-    # Deduped in order: Gemini can loop and repeat one search dozens of times.
-    answer.search_queries = list(dict.fromkeys(q for q in (queries or []) if q))
+    # None = the lane does not expose its searches (Perplexity). Deduped in order:
+    # Gemini can loop and repeat one search dozens of times.
+    if queries is not None:
+        answer.search_queries = list(dict.fromkeys(q for q in queries if isinstance(q, str) and q))
     return answer
 
 # Last month of training data, for memory platforms only. A site registered
@@ -230,7 +232,8 @@ def _query_anthropic(query: str) -> str:
     for block in response.content:
         if block.type == "server_tool_use" and getattr(block, "name", "") == "web_search":
             searches += 1
-            queries.append((getattr(block, "input", None) or {}).get("query"))
+            block_input = getattr(block, "input", None)
+            queries.append(block_input.get("query") if isinstance(block_input, dict) else None)
         elif block.type == "text":
             text += block.text
     return _require_search(searches, text, "anthropic", queries)
@@ -1029,6 +1032,7 @@ def run_visibility_test(
                 "model_predates_site": _predates(platform_key),
                 "visible": False,
                 "error": err,
+                "search_queries": None,
             }
             status = "ERROR"
         else:
