@@ -85,6 +85,12 @@ def test_fan_out_shape_and_refusal(monkeypatch, tmp_path):
         citation_auto.generate_fan_out_panel("seed2", "chudi.dev", n=2, output_dir=str(tmp_path))
 
 
+def test_fan_out_cache_is_keyed_by_prompt_version(monkeypatch, tmp_path):
+    old = citation_auto._fan_out_cache_path(str(tmp_path), "chudi.dev", "seed")
+    monkeypatch.setattr(citation_auto, "FAN_OUT_PROMPT_VERSION", "next")
+    assert citation_auto._fan_out_cache_path(str(tmp_path), "chudi.dev", "seed") != old
+
+
 def test_visibility_query_anthropic_shape_text_and_refusal(monkeypatch):
     search = types.SimpleNamespace(type="server_tool_use", name="web_search")
     calls = _fake_anthropic(monkeypatch, _resp(search, _text("hello")))
