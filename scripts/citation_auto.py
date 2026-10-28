@@ -543,6 +543,7 @@ FAN_OUT_DISCLAIMER = (
 )
 
 
+# Bump whenever the fan-out instruction text changes, or old cached panels are reused.
 FAN_OUT_PROMPT_VERSION = "v2-observed-2026-10-28"
 
 
@@ -568,9 +569,11 @@ def generate_fan_out_panel(
     and add buyer facets (reviews, cost, how to choose, credentials). They did
     not invent customer segments or head-to-head brand comparisons, which the
     v1 prompt (segment + named-entity, calibrated on Google AI Mode 2026-06-19)
-    produced: only 4/10, 4/11, 4/15 and 5/12 real searches matched v1.
+    produced: only 4/10, 4/11, 4/15 and 5/12 real searches matched v1. Only the
+    commercial rules are evidence-backed; how-to and informational keep the v1
+    sub-task and sub-topic rules, untested against real searches.
 
-    Panel is CACHED per (domain, seed) so the coverage rate doesn't drift on the
+    Panel is CACHED per (domain, seed, FAN_OUT_PROMPT_VERSION) so the coverage rate doesn't drift on the
     generation step between runs ("lock the panel" —
     ai-citation-measurement-methodology). Regenerate only with refresh=True.
     """
@@ -585,20 +588,21 @@ def generate_fan_out_panel(
 
     instruction = (
         f'A user asks an AI search engine: "{seed}".\n'
-        "Before answering, the engine runs several short web searches. Real engines:\n"
-        "- restate the request as a keyword search: drop question words, keep the subject and any place "
-        "(e.g. 'best plumbers Austin TX', 'plumbers Austin TX');\n"
-        "- swap in the words people search with: 'top rated', 'companies', 'services', 'providers', "
-        "'near', singular and plural forms;\n"
-        "- add the facets a buyer checks before choosing: reviews, cost or pricing, how to choose or "
-        "what to look for, credentials, certification or qualifications;\n"
-        "- name a specific business only if the request already names it.\n"
-        "They do NOT invent customer segments, industries, age groups, opening hours, insurance, "
-        "nearby towns, or comparisons between named companies.\n"
+        "Before answering, the engine runs several short, keyword-style web searches. "
         "First CLASSIFY the request as commercial (comparing/choosing providers or products), "
-        "how-to (process/steps), or informational (concept/explanation).\n"
-        f"Then list the {n} searches the engine most likely runs, short and keyword-style, "
-        "spread across the restatement, the search-word swaps and the buyer facets.\n"
+        "how-to (process/steps), or informational (concept/explanation). Then follow the rules for that type.\n"
+        "Every type: restate the request as a keyword search (drop question words, keep the subject and any "
+        "place the request names); add a place only if the request names one; name a specific business only "
+        "if the request already names it.\n"
+        "commercial: swap in the words people search with ('top rated', 'companies', 'services', 'providers', "
+        "singular and plural forms; 'near' only with the place already named), then add the facets a buyer "
+        "checks before choosing: reviews, cost or pricing, how to choose or what to look for, credentials, "
+        "certification or qualifications (e.g. 'best plumbers Austin TX', 'plumbers Austin TX reviews', "
+        "'plumber cost Austin TX'). Do NOT invent customer segments, industries, age groups, opening hours, "
+        "insurance, other towns, or comparisons between named companies.\n"
+        "how-to: search each SUB-TASK or MECHANISM of the process, including non-obvious ones.\n"
+        "informational: search each sub-topic, concept or tactic the answer needs.\n"
+        f"List the {n} searches the engine most likely runs. "
         'Return ONLY a JSON object: {"query_type": "...", "sub_queries": ["...", ...]} '
         f"with exactly {n} sub_queries. No commentary."
     )
@@ -807,7 +811,7 @@ def run_citation_test(
 ) -> dict:
     """Run automated citation testing across available AI platforms.
 
-    When fan_out_seed is set, the query panel is a query-type-aware synthetic
+    When fan_out_seed is set, the query panel is a synthetic
     fan-out of that seed topic (see generate_fan_out_panel) instead of the
     standard 20-query brand/topic panel, and the summary gains a
     fan_out_coverage block. BEST-EFFORT: the panel approximates engine
@@ -849,7 +853,7 @@ def run_citation_test(
     print(f"  Date: {datetime.now(timezone.utc).strftime('%Y-%m-%d %H:%M UTC')}")
     print(f"{'='*60}\n")
 
-    # Generate queries — fan-out panel (query-type-aware synthetic decomposition
+    # Generate queries — fan-out panel (synthetic decomposition
     # of a seed) or the standard 20-query brand/topic panel.
     fan_out_query_type = None
     if fan_out_seed:
