@@ -98,12 +98,21 @@ class NoSearchError(RuntimeError):
     """The lane answered without a live web search. Retried, then UNMEASURED."""
 
 
-def _require_search(searches: int, text: str, lane: str) -> str:
+class Answer(str):
+    """Answer text that also carries the searches the engine actually ran (native
+    fan-out). A str, so every scorer and caller reads it unchanged."""
+    search_queries: list[str] | None = None
+
+
+def _require_search(searches: int, text: str, lane: str, queries: list[str] | None = None) -> str:
     if not searches:
         raise NoSearchError(f"{lane}: no live web search ran, not scored")
     if not text.strip():
         raise NoSearchError(f"{lane}: searched ({searches}) but returned no answer, not scored")
-    return text
+    answer = Answer(text)
+    # Deduped in order: Gemini can loop and repeat one search dozens of times.
+    answer.search_queries = list(dict.fromkeys(q for q in (queries or []) if q))
+    return answer
 
 # Last month of training data, for memory platforms only. A site registered
 # after it cannot be in the model; anything the model says about it is a guess.
@@ -161,15 +170,17 @@ def _query_openai(query: str) -> str:
         instructions=SEARCH_FIRST,
         input=query,
     )
-    text, searches = "", 0
+    text, searches, queries = "", 0, []
     for item in response.output:
         if item.type == "web_search_call":
             searches += 1
+            action = getattr(item, "action", None)
+            queries += getattr(action, "queries", None) or [getattr(action, "query", None)]
         elif item.type == "message":
             for content in item.content:
                 if content.type == "output_text":
                     text += content.text
-    return _require_search(searches, text, "openai")
+    return _require_search(searches, text, "openai", queries)
 
 
 def _query_perplexity(query: str) -> str:
@@ -215,13 +226,14 @@ def _query_anthropic(query: str) -> str:
     )
     if response.stop_reason == "refusal":
         raise RuntimeError("CLAUDE_REFUSAL")
-    text, searches = "", 0
+    text, searches, queries = "", 0, []
     for block in response.content:
         if block.type == "server_tool_use" and getattr(block, "name", "") == "web_search":
             searches += 1
+            queries.append((getattr(block, "input", None) or {}).get("query"))
         elif block.type == "text":
             text += block.text
-    return _require_search(searches, text, "anthropic")
+    return _require_search(searches, text, "anthropic", queries)
 
 
 def _query_gemini(query: str) -> str:
@@ -266,8 +278,8 @@ def _query_gemini_search(query: str) -> str:
             temperature=0, tools=[types.Tool(google_search=types.GoogleSearch())]),
     )
     gm = response.candidates[0].grounding_metadata if response.candidates else None
-    searches = len((gm and gm.web_search_queries) or [])
-    return _require_search(searches, response.text or "", "gemini_search")
+    queries = list((gm and gm.web_search_queries) or [])
+    return _require_search(len(queries), response.text or "", "gemini_search", queries)
 
 
 QUERY_FUNCTIONS = {
@@ -1050,6 +1062,8 @@ def run_visibility_test(
                 **scored,
                 "response_snippet": response_text[:300],
                 "response_text": response_text,
+                # Native fan-out: the searches the engine ran. None = lane does not expose them.
+                "search_queries": getattr(response_text, "search_queries", None),
             }
 
             status = "VISIBLE" if visible else "NOT_VISIBLE"

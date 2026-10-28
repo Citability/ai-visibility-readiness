@@ -516,6 +516,41 @@ def test_the_claude_lane_needs_a_web_search_block(monkeypatch):
         va._query_anthropic("q")
 
 
+def test_search_lanes_keep_the_queries_the_engine_actually_ran(monkeypatch):
+    import sys as _sys, types
+
+    class Responses:
+        def create(self, **kw):
+            return _Obj(output=[
+                _Obj(type="web_search_call", action=_Obj(type="search", query="thrulead cold calling")),
+                _Obj(type="web_search_call", action=_Obj(type="open_page")),
+                _Obj(type="message", content=[_Obj(type="output_text", text="ok")]),
+            ])
+
+    class OpenAI:
+        def __init__(self, **kw):
+            self.responses = Responses()
+    monkeypatch.setitem(_sys.modules, "openai", types.SimpleNamespace(OpenAI=OpenAI))
+    answer = va._query_openai("q")
+    assert answer == "ok" and answer.search_queries == ["thrulead cold calling"]
+
+    class Messages:
+        def create(self, **kw):
+            return _Obj(stop_reason="end_turn", content=[
+                _Obj(type="server_tool_use", name="web_search", input={"query": "thrulead reviews"}),
+                _Obj(type="text", text="ok"),
+            ])
+
+    class Anthropic:
+        def __init__(self, **kw):
+            self.messages = Messages()
+    monkeypatch.setitem(_sys.modules, "anthropic", types.SimpleNamespace(Anthropic=Anthropic))
+    assert va._query_anthropic("q").search_queries == ["thrulead reviews"]
+    assert va._require_search(1, "ok", "x").search_queries == []
+    looped = va._require_search(3, "ok", "x", ["ThruLead CEO", "ThruLead CEO", "ThruLead founder"])
+    assert looped.search_queries == ["ThruLead CEO", "ThruLead founder"]
+
+
 def test_a_no_search_answer_is_unmeasured_and_memory_stays_out_of_the_headline(tmp_path, monkeypatch):
     def no_search(q):
         raise va.NoSearchError("openai: no live web search ran, not scored")
