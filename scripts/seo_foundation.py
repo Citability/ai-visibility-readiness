@@ -13,6 +13,8 @@ from urllib.parse import urlparse
 import requests
 from bs4 import BeautifulSoup
 
+from schema_nodes import iter_schema_nodes, needs_name
+
 
 def check_core_web_vitals(url: str) -> dict:
     """Check 1.1: Core Web Vitals via Lighthouse CLI."""
@@ -48,7 +50,8 @@ def check_core_web_vitals(url: str) -> dict:
         cls_val = audits.get("cumulative-layout-shift", {}).get("numericValue", 0)
         perf_score = data.get("categories", {}).get("performance", {}).get("score", 0)
 
-        # INP is not directly in Lighthouse lab data, use TBT as proxy
+        # Lighthouse is lab data: INP (a field metric) is NOT measured here.
+        # TBT is reported as a lab proxy for responsiveness, labelled as such.
         tbt = audits.get("total-blocking-time", {}).get("numericValue", 0)
 
         result["metrics"] = {
@@ -56,6 +59,10 @@ def check_core_web_vitals(url: str) -> dict:
             "cls": round(cls_val, 3),
             "tbt_ms": round(tbt, 0),
             "performance_score": round(perf_score * 100, 0),
+        }
+        result["metric_notes"] = {
+            "tbt_ms": "Lab proxy for INP (Total Blocking Time). Field INP is not measured; "
+                      "check CrUX / Search Console Core Web Vitals for real-user INP.",
         }
 
         lcp_ok = lcp <= 2.5
@@ -159,41 +166,48 @@ def check_schema_markup(url: str) -> dict:
         soup = BeautifulSoup(resp.text, "lxml")
         ld_scripts = soup.find_all("script", type="application/ld+json")
 
-        for script in ld_scripts:
-            try:
-                data = json.loads(script.string or "")
-                if isinstance(data, list):
-                    for item in data:
-                        schema_type = item.get("@type", "Unknown")
-                        result["schemas"].append({
-                            "type": schema_type,
-                            "valid_json": True,
-                            "has_name": "name" in item,
-                            "has_description": "description" in item,
-                        })
-                else:
-                    schema_type = data.get("@type", "Unknown")
-                    result["schemas"].append({
-                        "type": schema_type,
-                        "valid_json": True,
-                        "has_name": "name" in data,
-                        "has_description": "description" in data,
-                    })
-            except json.JSONDecodeError:
-                result["schemas"].append({"valid_json": False, "raw": script.string[:100] if script.string else ""})
-
-        valid_schemas = [s for s in result["schemas"] if s.get("valid_json")]
-        if len(valid_schemas) >= 1 and all(s.get("has_name") for s in valid_schemas):
-            result["verdict"] = "PASS"
-        elif len(valid_schemas) >= 1:
-            result["verdict"] = "PARTIAL"
-        else:
-            result["verdict"] = "FAIL"
+        result.update(evaluate_schema_scripts([s.string for s in ld_scripts]))
 
     except requests.RequestException as e:
         result["error"] = str(e)
 
     return result
+
+
+def evaluate_schema_scripts(raw_scripts: list) -> dict:
+    """Pure part of check 1.3 over the raw text of each ld+json script.
+
+    Walks lists and @graph, accepts @type lists, and only requires `name` on
+    types that carry one (FAQPage, BreadcrumbList, WebSite... are exempt).
+    """
+    schemas = []
+    for raw in raw_scripts:
+        try:
+            data = json.loads(raw or "")
+        except json.JSONDecodeError:
+            schemas.append({"valid_json": False, "raw": raw[:100] if raw else ""})
+            continue
+        nodes = list(iter_schema_nodes(data))
+        if not nodes:
+            schemas.append({"type": "Unknown", "valid_json": True, "has_name": False,
+                            "has_description": False, "name_required": True})
+        for node in nodes:
+            schemas.append({
+                "type": node.get("@type", "Unknown"),
+                "valid_json": True,
+                "has_name": "name" in node,
+                "has_description": "description" in node,
+                "name_required": needs_name(node),
+            })
+
+    valid = [x for x in schemas if x.get("valid_json")]
+    if valid and all(x["has_name"] or not x["name_required"] for x in valid):
+        verdict = "PASS"
+    elif valid:
+        verdict = "PARTIAL"
+    else:
+        verdict = "FAIL"
+    return {"schemas": schemas, "verdict": verdict}
 
 
 def check_page_speed(url: str) -> dict:

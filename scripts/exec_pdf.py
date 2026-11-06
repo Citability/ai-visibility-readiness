@@ -29,6 +29,7 @@ import tempfile
 import html
 from datetime import datetime
 from pathlib import Path
+from ai_crawlers import AVR_LABEL
 
 CHROME = "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"
 
@@ -41,7 +42,7 @@ CHECK_META = {
     "1.2_technical_crawlability": ("Search engine access",      "Search engines and AI bots must be able to reach your pages."),
     "1.3_schema_markup":          ("Structured data (schema)",  "Schema tells AI what your business IS, not just what's on the page."),
     "1.6_content_indexability":   ("Indexability",              "Pages must be index-eligible (no noindex, canonical set)."),
-    "2.1_ai_crawler_access":      ("AI bot access",             "GPTBot, ClaudeBot, PerplexityBot must be allowed in robots.txt."),
+    "2.1_ai_crawler_access":      ("AI bot access",             "AI search bots (OAI-SearchBot, Claude-SearchBot, PerplexityBot, Googlebot, Bingbot) must be allowed in robots.txt."),
     "2.2_structured_data_depth":  ("Schema coverage (site-wide)", "≥80% of pages should carry structured data — not just the home page."),
     "2.3_content_structure":      ("Headings & content shape",  "Clean H1→H2→H3 hierarchy + short paragraphs = AI-retrievable passages."),
     "2.4_content_ratio":          ("Text-to-code ratio",        "Too much HTML code vs. actual text hides your content from AI."),
@@ -372,8 +373,9 @@ def humanize_action(raw: str) -> tuple[str, str]:
         return ("Add descriptive alt text to all images",
                 "Alt text is indexable content. Low coverage is easy points left on the table.")
     if "faq" in r:
-        return ("Add an FAQ section with FAQPage schema",
-                "FAQ-shaped content matches how LLMs re-query the web (3-10 paraphrases per user question).")
+        return ("Add a question-and-answer section in plain HTML",
+                "Q&A-shaped content matches how LLMs re-query the web (3-10 paraphrases per user question). "
+                "FAQPage schema no longer earns a Google rich result (retired May 2026), so the value is the content, not the markup.")
     if "improve" in r:
         return (raw.strip().rstrip("."),
                 "See technical details in the full breakdown.")
@@ -488,7 +490,7 @@ def render_html(md_info: dict, siblings: dict, seo: dict, ai: dict, citations: d
 <body>
 
   <!-- ======================================================= PAGE 1 -->
-  <div class="brand">AI Visibility Readiness Audit — AVR v1.0.0</div>
+  <div class="brand">AI Visibility Readiness Audit — {AVR_LABEL}</div>
   <h1>{html.escape(client)}</h1>
   <div class="cover-meta">
     <div><b>URL audited:</b> {html.escape(url)}</div>
@@ -578,7 +580,7 @@ def render_html(md_info: dict, siblings: dict, seo: dict, ai: dict, citations: d
 
   <div class="footer">
     <div><b>Methodology.</b> Technical checks are [CHECKED]: anyone can repeat them against your live site and get the same result. Citation and visibility measurements are [ESTIMATED]: point-in-time samples with explicit 95% confidence intervals. We keep the two apart and never merge them into an overall grade, because that would hide which part is failing. Re-run monthly to track trends.</div>
-    <div style="margin-top:6pt">Framework: AVR v1.0.0 · Generated {datetime.now().strftime('%B %d, %Y')} · Prepared by Chudi Nnorukam</div>
+    <div style="margin-top:6pt">Framework: {AVR_LABEL} · Generated {datetime.now().strftime('%B %d, %Y')} · Prepared by Chudi Nnorukam</div>
   </div>
 
 </body>

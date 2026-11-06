@@ -20,18 +20,19 @@ import warnings
 warnings.filterwarnings("ignore", category=XMLParsedAsHTMLWarning)
 
 
-AI_CRAWLERS = {
-    "GPTBot": "OpenAI (ChatGPT training + web browsing)",
-    "ChatGPT-User": "OpenAI (ChatGPT real-time browsing)",
-    "ClaudeBot": "Anthropic (Claude web search)",
-    "PerplexityBot": "Perplexity (search index)",
-    "Google-Extended": "Google (Gemini/AI Overviews training)",
-    "CCBot": "Common Crawl (open dataset used by many AI systems)",
-}
+from schema_nodes import iter_schema_nodes, node_types
+from ai_crawlers import (
+    CITATION_BOTS, LEGACY_BOTS, OPERATORS, TRAIN_BOTS, BOT_CLASS,
+    parse_robots_groups, status_for,
+)
+
+# Bots reported by check 2.1. Verdict is decided by CITATION_BOTS (search +
+# user-fetch) only; training opt-outs are reported but never penalised.
+AI_CRAWLERS = {b: OPERATORS[b] for b in CITATION_BOTS + TRAIN_BOTS}
 
 
 def check_ai_crawler_access(url: str) -> dict:
-    """Check 2.1: AI Crawler Access Directives."""
+    """Check 2.1: AI Crawler Access Directives (RFC 9309 group semantics)."""
     parsed = urlparse(url)
     base = f"{parsed.scheme}://{parsed.netloc}"
     result = {
@@ -50,68 +51,51 @@ def check_ai_crawler_access(url: str) -> dict:
                 result["crawlers"][crawler] = {
                     "status": "allowed_by_default",
                     "operator": AI_CRAWLERS[crawler],
+                    "class": BOT_CLASS[crawler],
                 }
             result["verdict"] = "PASS"
             return result
-
-        robots_content = resp.text.lower()
-
-        for crawler, operator in AI_CRAWLERS.items():
-            crawler_lower = crawler.lower()
-            wildcard_blocked = False
-            specific_blocked = False
-            explicitly_allowed = False
-
-            # Check for explicit allow first
-            for line in resp.text.split("\n"):
-                stripped = line.strip().lower()
-                if crawler_lower in stripped and "allow" in stripped and "disallow" not in stripped:
-                    explicitly_allowed = True
-
-            # Check for disallow (specific crawler or wildcard)
-            in_block = False
-            for line in resp.text.split("\n"):
-                stripped = line.strip().lower()
-                if stripped.startswith("user-agent:"):
-                    agent = stripped.split(":", 1)[1].strip()
-                    in_block = agent == crawler_lower or agent == "*"
-                elif in_block and stripped.startswith("disallow:"):
-                    path = stripped.split(":", 1)[1].strip()
-                    if path == "/" or path == "/*":
-                        if agent == crawler_lower:
-                            specific_blocked = True
-                        elif agent == "*":
-                            wildcard_blocked = True
-
-            # Specific block always wins. Wildcard block only if no explicit allow.
-            if specific_blocked:
-                status = "blocked"
-            elif explicitly_allowed:
-                status = "explicitly_allowed"
-            elif wildcard_blocked:
-                status = "blocked"
-            else:
-                status = "allowed_by_default"
-
-            result["crawlers"][crawler] = {
-                "status": status,
-                "operator": operator,
-            }
-
-        allowed_count = sum(1 for c in result["crawlers"].values() if c["status"] != "blocked")
-        total = len(result["crawlers"])
-
-        if allowed_count == total:
-            result["verdict"] = "PASS"
-        elif allowed_count >= total / 2:
-            result["verdict"] = "PARTIAL"
-        else:
-            result["verdict"] = "FAIL"
-
+        result.update(evaluate_ai_crawler_access(resp.text))
     except requests.RequestException as e:
         result["details"] = {"error": str(e)}
 
     return result
+
+
+def evaluate_ai_crawler_access(robots_txt: str) -> dict:
+    """Pure part of check 2.1: crawler statuses + verdict from robots.txt text."""
+    groups = parse_robots_groups(robots_txt)
+    crawlers = {}
+    for crawler, operator in AI_CRAWLERS.items():
+        crawlers[crawler] = {
+            "status": status_for(groups, crawler),
+            "operator": operator,
+            "class": BOT_CLASS[crawler],
+        }
+    legacy = {b: status_for(groups, b) for b in LEGACY_BOTS
+              if b.lower() in {a for g in groups for a in g["agents"]}}
+
+    citation = [c for c in CITATION_BOTS]
+    allowed = sum(1 for c in citation if crawlers[c]["status"] != "blocked")
+    total = len(citation)
+    if allowed == total:
+        verdict = "PASS"
+    elif allowed >= total / 2:
+        verdict = "PARTIAL"
+    else:
+        verdict = "FAIL"
+    return {
+        "crawlers": crawlers,
+        "verdict": verdict,
+        "details": {
+            "verdict_basis": "search + user-fetch bots; training opt-outs not penalised",
+            "citation_bots_allowed": allowed,
+            "citation_bots_total": total,
+            "blocked_search_or_user": sorted(c for c in citation if crawlers[c]["status"] == "blocked"),
+            "training_opt_outs": sorted(c for c in TRAIN_BOTS if crawlers[c]["status"] == "blocked"),
+            "legacy_matches": legacy,
+        },
+    }
 
 
 def _vertical_rich_types(vertical: str | None) -> set[str]:
@@ -122,7 +106,9 @@ def _vertical_rich_types(vertical: str | None) -> set[str]:
     vertical's schema_types from verticals.py so e.g. local-healthcare
     weights LocalBusiness/MedicalBusiness/Dentist instead of FAQPage/Article.
     """
-    default_rich = {"FAQPage", "HowTo", "Article", "BlogPosting", "Recipe", "Product", "Review"}
+    # FAQPage and HowTo are not rewarded: Google ended HowTo rich results in
+    # 2023 and FAQ rich results in May 2026.
+    default_rich = {"Article", "BlogPosting", "Recipe", "Product", "Review"}
     if not vertical:
         return default_rich
     try:
@@ -179,18 +165,9 @@ def check_structured_data_depth(url: str, vertical: str | None = None) -> dict:
                 for script in ld_scripts:
                     try:
                         data = json.loads(script.string or "")
-                        if isinstance(data, list):
-                            for item in data:
-                                if "@type" in item:
-                                    schema_types_found.add(item["@type"])
-                        elif isinstance(data, dict):
-                            if "@type" in data:
-                                schema_types_found.add(data["@type"])
-                            # Check @graph
-                            for item in data.get("@graph", []):
-                                if "@type" in item:
-                                    schema_types_found.add(item["@type"])
-                    except (json.JSONDecodeError, AttributeError):
+                        for node in iter_schema_nodes(data):
+                            schema_types_found.update(node_types(node))
+                    except (json.JSONDecodeError, AttributeError, TypeError):
                         pass
         except requests.RequestException:
             pass

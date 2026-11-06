@@ -38,6 +38,7 @@ from urllib.parse import urlparse
 
 import requests
 from bs4 import BeautifulSoup
+from ai_crawlers import AVR_LABEL
 
 
 USER_AGENT = (
@@ -432,7 +433,7 @@ def run_section_fact_block_density(url: str) -> dict[str, Any]:
         "total_checks": 5,
         "extractability_score": score,
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §3 (Fact-Block Density grounded in inverted-pyramid-content-discipline)",
+        "spec_version": f"{AVR_LABEL} §3 (Fact-Block Density grounded in inverted-pyramid-content-discipline)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
     }

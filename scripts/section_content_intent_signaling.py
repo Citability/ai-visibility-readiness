@@ -38,39 +38,43 @@ from urllib.parse import urlparse
 
 import requests
 
+from ai_crawlers import SEARCH_BOTS, TRAIN_BOTS, USER_BOTS
+
 INTENT_DIRECTIVES = ["ai-train", "search", "ai-input"]
 
-AI_AGENTS = [
-    "claudebot", "gptbot", "chatgpt-user", "perplexitybot",
-    "google-extended", "anthropic-ai", "applebot-extended",
-    "cohere-ai", "ccbot",
-]
+# Current AI bots (search + user-fetch + training). Legacy tokens
+# (Claude-Web, anthropic-ai) do not count toward coverage.
+AI_AGENTS = [b.lower() for b in SEARCH_BOTS + USER_BOTS + TRAIN_BOTS]
 
 
 def parse_robots_intent(robots_text: str) -> dict[str, Any]:
     """Parse robots.txt for content intent directives.
 
-    Returns per-agent and wildcard intent directives found.
+    Returns per-agent and wildcard intent directives found. Consecutive
+    user-agent lines form one group (RFC 9309), so a directive applies to
+    every agent in the group; "User-agent:X" without a space is accepted.
     """
-    lines = robots_text.lower().split("\n")
-    current_agent = None
     intents: dict[str, dict[str, str]] = {}
+    group: list[str] = []
+    last_was_agent = False
 
-    for line in lines:
-        line = line.strip()
-        if line.startswith("#") or not line:
+    for raw in robots_text.lower().split("\n"):
+        line = raw.split("#", 1)[0].strip()
+        if not line or ":" not in line:
             continue
-
-        if line.startswith("user-agent:"):
-            current_agent = line.split(":", 1)[1].strip()
-            if current_agent not in intents:
-                intents[current_agent] = {}
-        elif ":" in line and current_agent is not None:
-            key, _, value = line.partition(":")
-            key = key.strip()
-            value = value.strip()
-            if key in INTENT_DIRECTIVES:
-                intents[current_agent][key] = value
+        key, _, value = line.partition(":")
+        key, value = key.strip(), value.strip()
+        if key == "user-agent":
+            if not last_was_agent:
+                group = []
+            group.append(value)
+            intents.setdefault(value, {})
+            last_was_agent = True
+            continue
+        last_was_agent = False
+        if key in INTENT_DIRECTIVES:
+            for agent in group:
+                intents[agent][key] = value
 
     return intents
 
@@ -161,7 +165,7 @@ def run_section_content_intent_signaling(url: str) -> dict[str, Any]:
     # S4: Directive coverage across major AI user-agents
     agents_with_intent = set()
     for agent in intents:
-        if any(ai_agent in agent for ai_agent in AI_AGENTS) or agent == "*":
+        if agent in AI_AGENTS or agent == "*":
             if intents[agent]:
                 agents_with_intent.add(agent)
 

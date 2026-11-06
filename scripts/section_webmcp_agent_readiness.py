@@ -38,6 +38,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import AVR_LABEL
 
 
 WEBMCP_PATH = "/.well-known/webmcp"
@@ -330,7 +331,7 @@ def run_section_webmcp_agent_readiness(url: str) -> dict[str, Any]:
         "pass_count": sum(1 for c in (w1, w2, w3) if c["passed"]),
         "total_checks": 3,
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.7 (WebMCP W3C draft, Chrome 146 Canary)",
+        "spec_version": f"{AVR_LABEL} §2.7 (WebMCP W3C draft, Chrome 146 Canary)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
     }

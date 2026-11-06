@@ -24,6 +24,7 @@ from section_robots_ai_rules import run_section_robots_ai_rules
 from section_agent_readiness_tier import run_section_agent_readiness_tier
 from section_crawl_signal import run_section_crawl_signal
 from section_content_intent_signaling import run_section_content_intent_signaling
+from ai_crawlers import AVR_LABEL
 
 
 def run_audit(
@@ -189,7 +190,7 @@ def run_audit(
     decay_results = None
     if full_v11:
         try:
-            print(f"\n[v1.1.0/6] Running Agent Readiness audit (WebMCP + AgentCard)...")
+            print(f"\n[{AVR_LABEL} §6] Running Agent Readiness audit (WebMCP + AgentCard)...")
             webmcp_results = run_section_webmcp_agent_readiness(url)
             webmcp_path = os.path.join(output_dir, f"{report_name}_webmcp.json")
             with open(webmcp_path, "w") as f:
@@ -200,7 +201,7 @@ def run_audit(
             print(f"  WARN: agent-readiness section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/7] Running Fact-Block Density audit...")
+            print(f"\n[{AVR_LABEL} §7] Running Fact-Block Density audit...")
             factblock_results = run_section_fact_block_density(url)
             fb_path = os.path.join(output_dir, f"{report_name}_factblock.json")
             with open(fb_path, "w") as f:
@@ -211,7 +212,7 @@ def run_audit(
             print(f"  WARN: fact-block-density section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/8] Running Citation Decay Rate audit (Bing CSV)...")
+            print(f"\n[{AVR_LABEL} §8] Running Citation Decay Rate audit (Bing CSV)...")
             decay_results = run_section_citation_decay()
             cd_path = os.path.join(output_dir, f"{report_name}_decay.json")
             with open(cd_path, "w") as f:
@@ -224,7 +225,7 @@ def run_audit(
         # AVR v1.1.0 sections 9-13: Cloudflare Radar-derived checks (May 2026).
         # All free ($0); HTTP GET probes only.
         try:
-            print(f"\n[v1.1.0/9] Running Bot Response Code audit...")
+            print(f"\n[{AVR_LABEL} §9] Running Bot Response Code audit...")
             bot_resp_results = run_section_bot_response_code(url)
             br_path = os.path.join(output_dir, f"{report_name}_botresponse.json")
             with open(br_path, "w") as f:
@@ -235,7 +236,7 @@ def run_audit(
             print(f"  WARN: bot-response-code section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/10] Running Markdown Negotiation audit...")
+            print(f"\n[{AVR_LABEL} §10] Running Markdown Negotiation audit...")
             md_results = run_section_markdown_negotiation(url)
             md_path = os.path.join(output_dir, f"{report_name}_markdown.json")
             with open(md_path, "w") as f:
@@ -246,7 +247,7 @@ def run_audit(
             print(f"  WARN: markdown-negotiation section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/11] Running AI Rules in robots.txt audit...")
+            print(f"\n[{AVR_LABEL} §11] Running AI Rules in robots.txt audit...")
             robots_results = run_section_robots_ai_rules(url)
             rob_path = os.path.join(output_dir, f"{report_name}_robotsai.json")
             with open(rob_path, "w") as f:
@@ -257,7 +258,7 @@ def run_audit(
             print(f"  WARN: robots-ai-rules section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/12] Running Agent Readiness Tier audit...")
+            print(f"\n[{AVR_LABEL} §12] Running Agent Readiness Tier audit...")
             tier_results = run_section_agent_readiness_tier(url)
             tier_path = os.path.join(output_dir, f"{report_name}_agenttier.json")
             with open(tier_path, "w") as f:
@@ -268,7 +269,7 @@ def run_audit(
             print(f"  WARN: agent-readiness-tier section failed: {type(e).__name__}: {e}")
 
         try:
-            print(f"\n[v1.1.0/13] Running Crawl Signal check...")
+            print(f"\n[{AVR_LABEL} §13] Running Crawl Signal check...")
             crawl_results = run_section_crawl_signal(url)
             crawl_path = os.path.join(output_dir, f"{report_name}_crawlsignal.json")
             with open(crawl_path, "w") as f:
@@ -280,7 +281,7 @@ def run_audit(
 
         # AVR v1.2.0 section 14: Content Intent Signaling (ai-train/search/ai-input).
         try:
-            print(f"\n[v1.2.0/14] Running Content Intent Signaling audit...")
+            print(f"\n[{AVR_LABEL} §14] Running Content Intent Signaling audit...")
             intent_results = run_section_content_intent_signaling(url)
             intent_path = os.path.join(output_dir, f"{report_name}_contentintent.json")
             with open(intent_path, "w") as f:
@@ -413,7 +414,7 @@ Cost: Infrastructure audit is free. Live testing costs ~$2 per audit.
     )
 
     # AVR v1.1.0 sections (all free, $0 API spend)
-    v11 = parser.add_argument_group("AVR v1.1.0 sections (free)")
+    v11 = parser.add_argument_group(f"{AVR_LABEL} free sections (6-14)")
     v11.add_argument("--full-v11", action="store_true",
                      help="Run AVR v1.1.0 sections 6/7/8: Agent Readiness (WebMCP+AgentCard) + Fact-Block Density + Citation Decay Rate. $0 cost.")
 

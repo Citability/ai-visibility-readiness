@@ -29,6 +29,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import AVR_LABEL
 
 
 USER_AGENT_BASE = (
@@ -172,7 +173,7 @@ def run_section_bot_response_code(url: str) -> dict[str, Any]:
         "pass_count": pass_count,
         "total_checks": total,
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.8 (Cloudflare Radar AI bot response data, May 2026)",
+        "spec_version": f"{AVR_LABEL} §2.8 (Cloudflare Radar AI bot response data, May 2026)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
         "cloudflare_baseline": {
