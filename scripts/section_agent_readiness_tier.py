@@ -35,6 +35,9 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import (
+    AVR_LABEL, LEGACY_BOTS, SEARCH_BOTS, TRAIN_BOTS, USER_BOTS, named_agents, parse_robots_groups,
+)
 
 
 USER_AGENT = (
@@ -83,15 +86,14 @@ def check_robots_ai_rules(site_root: str) -> dict[str, Any]:
             result["evidence"].append({"error": f"http_{resp.status_code}", "url": url})
             return result
 
-        body = resp.text.lower()
-        ai_agents_found = []
-        for agent in ["claudebot", "gptbot", "chatgpt-user", "perplexitybot", "google-extended", "anthropic-ai"]:
-            if f"user-agent: {agent}" in body:
-                ai_agents_found.append(agent)
+        named = named_agents(parse_robots_groups(resp.text))
+        ai_agents_found = [a.lower() for a in SEARCH_BOTS + USER_BOTS + TRAIN_BOTS if a.lower() in named]
+        legacy_found = [a.lower() for a in LEGACY_BOTS if a.lower() in named]
 
         result["passed"] = len(ai_agents_found) >= 1
         result["evidence"].append({
             "ai_agents_found": ai_agents_found,
+            "legacy_matches": legacy_found,
             "count": len(ai_agents_found),
             "adoption_baseline": "79% of top domains (Cloudflare Radar, May 2026)",
         })
@@ -234,7 +236,7 @@ def run_section_agent_readiness_tier(url: str) -> dict[str, Any]:
         "total_checks": len(checks),
         "agent_tier_score": pass_count,
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.11 (Cloudflare Radar agent standards adoption, May 2026)",
+        "spec_version": f"{AVR_LABEL} §2.11 (Cloudflare Radar agent standards adoption, May 2026)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
         "cloudflare_baseline": {

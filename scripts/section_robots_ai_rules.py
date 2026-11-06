@@ -8,10 +8,15 @@ many get them wrong (inconsistent blocking, missing major crawlers).
 
 Three checks:
   R1: robots.txt exists and is parseable
-  R2: AI-specific user-agent rules present (any of ClaudeBot, GPTBot,
-      ChatGPT-User, Bingbot, PerplexityBot, anthropic-ai, etc.)
-  R3: Rule completeness - are all major AI crawlers explicitly addressed?
-      Inconsistent rules (blocking GPTBot but not ClaudeBot) are flagged.
+  R2: AI-specific user-agent rules present (any current search, user-fetch
+      or training bot from ai_crawlers.py; Claude-Web / anthropic-ai are
+      reported as legacy matches only and do not count).
+  R3: Rule completeness - all three AI search bots (OAI-SearchBot,
+      Claude-SearchBot, PerplexityBot) explicitly addressed, at most one of
+      the training bots GPTBot / ClaudeBot / Google-Extended unaddressed, and
+      no search-class inconsistency (one AI search bot blocked while another
+      is allowed). Blocking training bots while allowing search bots is a
+      legitimate policy and is NOT flagged.
 
 Verdict bands:
   AI-RULES-COMPLETE = R1 + R2 + R3 all pass (robots.txt with complete AI coverage)
@@ -29,6 +34,10 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import (
+    AI_SEARCH_BOTS, AVR_LABEL, BOT_CLASS, LEGACY_BOTS, SEARCH_BOTS, TRAIN_BOTS, USER_BOTS,
+    addressed, named_agents, parse_robots_groups, status_for,
+)
 
 
 USER_AGENT = (
@@ -39,21 +48,13 @@ USER_AGENT = (
 
 REQUEST_TIMEOUT_SEC = 8
 
-AI_USER_AGENTS = [
-    "ClaudeBot",
-    "anthropic-ai",
-    "Claude-Web",
-    "GPTBot",
-    "ChatGPT-User",
-    "OAI-SearchBot",
-    "Bingbot",
-    "PerplexityBot",
-    "Bytespider",
-    "Google-Extended",
-    "Googlebot",
-]
+# Current AI bots checked by R2 (legacy tokens reported separately).
+AI_USER_AGENTS = SEARCH_BOTS + USER_BOTS + TRAIN_BOTS
 
-MAJOR_AI_CRAWLERS = {"ClaudeBot", "GPTBot", "ChatGPT-User", "PerplexityBot", "Google-Extended"}
+# R3 completeness targets.
+REQUIRED_SEARCH_BOTS = list(AI_SEARCH_BOTS)
+MAJOR_TRAINING_BOTS = ["GPTBot", "ClaudeBot", "Google-Extended"]
+MAJOR_AI_CRAWLERS = set(REQUIRED_SEARCH_BOTS) | set(MAJOR_TRAINING_BOTS)
 
 
 def _site_root(url: str) -> str:
@@ -79,31 +80,15 @@ def _fetch_robots_txt(site_root: str) -> tuple[str | None, str | None, int | Non
 
 
 def _parse_user_agent_blocks(robots_txt: str) -> dict[str, list[str]]:
-    """Parse robots.txt into {user-agent: [directives]} map."""
+    """{user-agent token as written: [directive lines]} built from RFC 9309 groups.
+
+    Kept for callers that want the raw view; R2/R3 use parse_robots_groups.
+    """
     blocks: dict[str, list[str]] = {}
-    current_agents: list[str] = []
-
-    for line in robots_txt.splitlines():
-        line = line.strip()
-        if not line or line.startswith("#"):
-            continue
-
-        if line.lower().startswith("user-agent:"):
-            agent = line.split(":", 1)[1].strip()
-            current_agents.append(agent)
-            if agent not in blocks:
-                blocks[agent] = []
-        elif current_agents:
-            for agent in current_agents:
-                blocks[agent].append(line)
-            if not line.lower().startswith(("allow:", "disallow:", "crawl-delay:", "sitemap:")):
-                pass
-        else:
-            pass
-
-        if line.lower().startswith(("allow:", "disallow:")) and not current_agents:
-            current_agents = []
-
+    for g in parse_robots_groups(robots_txt):
+        lines = [("Allow: " if allow else "Disallow: ") + path for allow, path in g["rules"]]
+        for agent in g["agents"]:
+            blocks.setdefault(agent, []).extend(lines)
     return blocks
 
 
@@ -137,7 +122,7 @@ def check_robots_exists(site_root: str) -> tuple[dict[str, Any], str | None]:
     return result, body
 
 
-def check_ai_rules_present(robots_txt: str | None) -> tuple[dict[str, Any], dict[str, list[str]]]:
+def check_ai_rules_present(robots_txt: str | None) -> tuple[dict[str, Any], list[dict]]:
     """Check R2: AI-specific user-agent rules are present."""
     result: dict[str, Any] = {
         "id": "ai-rules-present",
@@ -149,37 +134,34 @@ def check_ai_rules_present(robots_txt: str | None) -> tuple[dict[str, Any], dict
 
     if not robots_txt:
         result["evidence"].append({"error": "no_robots_txt"})
-        return result, {}
+        return result, []
 
-    blocks = _parse_user_agent_blocks(robots_txt)
+    groups = parse_robots_groups(robots_txt)
+    named = named_agents(groups)
 
     found_ai_agents = []
     for agent_name in AI_USER_AGENTS:
-        for block_agent in blocks:
-            if agent_name.lower() == block_agent.lower():
-                directives = blocks[block_agent]
-                has_allow = any(d.lower().startswith("allow:") for d in directives)
-                has_disallow = any(d.lower().startswith("disallow:") for d in directives)
-                found_ai_agents.append({
-                    "agent": agent_name,
-                    "matched_block": block_agent,
-                    "has_allow": has_allow,
-                    "has_disallow": has_disallow,
-                    "directive_count": len(directives),
-                })
+        if agent_name.lower() in named:
+            found_ai_agents.append({
+                "agent": agent_name,
+                "class": BOT_CLASS[agent_name],
+                "status": status_for(groups, agent_name),
+            })
+    legacy = [{"agent": b, "status": status_for(groups, b)} for b in LEGACY_BOTS if b.lower() in named]
 
     result["passed"] = len(found_ai_agents) >= 1
     result["evidence"].append({
         "ai_agents_found": len(found_ai_agents),
         "agents": found_ai_agents,
-        "total_user_agent_blocks": len(blocks),
+        "legacy_matches": legacy,
+        "total_user_agent_groups": len(groups),
         "cloudflare_baseline": "79% of top domains have AI-specific rules (Cloudflare Radar, May 2026)",
     })
-    return result, blocks
+    return result, groups
 
 
-def check_rule_completeness(blocks: dict[str, list[str]]) -> dict[str, Any]:
-    """Check R3: Are all major AI crawlers explicitly addressed?"""
+def check_rule_completeness(groups: list[dict]) -> dict[str, Any]:
+    """Check R3: AI search bots addressed, training bots mostly addressed, no search-class split."""
     result: dict[str, Any] = {
         "id": "ai-rules-completeness",
         "label": "VERIFIABLE",
@@ -188,61 +170,44 @@ def check_rule_completeness(blocks: dict[str, list[str]]) -> dict[str, Any]:
         "signal_hierarchy_rank": 7,
     }
 
-    if not blocks:
+    if not groups:
         result["evidence"].append({"error": "no_blocks_to_check"})
         return result
 
-    block_agents_lower = {a.lower() for a in blocks}
+    covered = sorted(c for c in MAJOR_AI_CRAWLERS if addressed(groups, c))
+    missing_search = [c for c in REQUIRED_SEARCH_BOTS if not addressed(groups, c)]
+    missing_training = [c for c in MAJOR_TRAINING_BOTS if not addressed(groups, c)]
+    missing = sorted(missing_search + missing_training)
+    coverage_rate = len(covered) / len(MAJOR_AI_CRAWLERS)
 
-    covered = []
-    missing = []
-    for crawler in MAJOR_AI_CRAWLERS:
-        if crawler.lower() in block_agents_lower:
-            covered.append(crawler)
-        else:
-            missing.append(crawler)
-
-    coverage_rate = len(covered) / len(MAJOR_AI_CRAWLERS) if MAJOR_AI_CRAWLERS else 0
-
-    has_wildcard = "*" in blocks
-    wildcard_has_ai_directives = False
-    if has_wildcard:
-        wildcard_directives = blocks["*"]
-        wildcard_has_ai_directives = any(
-            "ai" in d.lower() or "bot" in d.lower() or "crawl" in d.lower()
-            for d in wildcard_directives
-        )
+    search_status = {c: status_for(groups, c) for c in REQUIRED_SEARCH_BOTS}
+    training_status = {c: status_for(groups, c) for c in MAJOR_TRAINING_BOTS}
+    blocked_search = sorted(c for c, st in search_status.items() if st == "blocked")
+    allowed_search = sorted(c for c, st in search_status.items() if st != "blocked")
 
     inconsistency = []
-    blocking_agents = set()
-    allowing_agents = set()
-    for crawler in MAJOR_AI_CRAWLERS:
-        for block_agent, directives in blocks.items():
-            if crawler.lower() == block_agent.lower():
-                has_disallow_all = any(
-                    re.match(r"disallow:\s*/\s*$", d, re.IGNORECASE)
-                    for d in directives
-                )
-                if has_disallow_all:
-                    blocking_agents.add(crawler)
-                else:
-                    allowing_agents.add(crawler)
-
-    if blocking_agents and allowing_agents:
+    if blocked_search and allowed_search:
         inconsistency.append({
-            "type": "mixed_policy",
-            "blocked": sorted(blocking_agents),
-            "allowed": sorted(allowing_agents),
-            "note": "Inconsistent: some AI crawlers fully blocked while others allowed",
+            "type": "mixed_search_policy",
+            "blocked": blocked_search,
+            "allowed": allowed_search,
+            "note": "Some AI search bots are blocked while others are allowed; the blocked "
+                    "engines cannot cite this site.",
         })
 
-    result["passed"] = len(missing) <= 1 and len(inconsistency) == 0
+    training_opt_out = sorted(c for c, st in training_status.items() if st == "blocked")
+
+    result["passed"] = not missing_search and len(missing_training) <= 1 and not inconsistency
     result["evidence"].append({
         "major_crawlers_total": len(MAJOR_AI_CRAWLERS),
-        "covered": sorted(covered),
-        "missing": sorted(missing),
+        "covered": covered,
+        "missing": missing,
+        "missing_search_bots": missing_search,
+        "missing_training_bots": missing_training,
         "coverage_rate": round(coverage_rate, 2),
-        "has_wildcard": has_wildcard,
+        "has_wildcard": any("*" in g["agents"] for g in groups),
+        "search_bot_status": search_status,
+        "training_opt_outs": training_opt_out,
         "inconsistencies": inconsistency,
     })
     if not result["passed"]:
@@ -256,8 +221,8 @@ def run_section_robots_ai_rules(url: str) -> dict[str, Any]:
     site_root = _site_root(url)
 
     r1, robots_body = check_robots_exists(site_root)
-    r2, blocks = check_ai_rules_present(robots_body)
-    r3 = check_rule_completeness(blocks)
+    r2, groups = check_ai_rules_present(robots_body)
+    r3 = check_rule_completeness(groups)
 
     checks = [r1, r2, r3]
     pass_count = sum(1 for c in checks if c["passed"])
@@ -282,8 +247,9 @@ def run_section_robots_ai_rules(url: str) -> dict[str, Any]:
             "priority": 1,
             "action": (
                 "Add AI-specific user-agent rules to robots.txt. 79% of top domains "
-                "have them. At minimum, add explicit directives for ClaudeBot, GPTBot, "
-                "ChatGPT-User, PerplexityBot, and Google-Extended."
+                "have them. At minimum, explicitly allow the search bots OAI-SearchBot, "
+                "Claude-SearchBot, PerplexityBot, Googlebot and Bingbot, then decide on "
+                "the training bots GPTBot, ClaudeBot and Google-Extended."
             ),
         })
     if not r3["passed"] and r2["passed"]:
@@ -301,8 +267,9 @@ def run_section_robots_ai_rules(url: str) -> dict[str, Any]:
                 "id": "rec-fix-inconsistent-rules",
                 "priority": 1,
                 "action": (
-                    "Fix inconsistent AI bot policy: some crawlers are fully blocked while "
-                    "others are allowed. This likely blocks indexing by engines you want to be cited in."
+                    "Fix inconsistent AI search bot policy: some AI search bots are blocked "
+                    "while others are allowed, so the blocked engines cannot cite you. "
+                    "Blocking training bots is fine and is not flagged."
                 ),
             })
 
@@ -315,7 +282,7 @@ def run_section_robots_ai_rules(url: str) -> dict[str, Any]:
         "pass_count": pass_count,
         "total_checks": len(checks),
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.10 (Cloudflare Radar robots.txt AI rules data, May 2026)",
+        "spec_version": f"{AVR_LABEL} §2.10 (Cloudflare Radar robots.txt AI rules data, May 2026)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
         "cloudflare_baseline": {

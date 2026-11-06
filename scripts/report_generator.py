@@ -9,6 +9,14 @@ import json
 import sys
 from datetime import datetime, timezone
 
+from ai_crawlers import AVR_LABEL, AVR_VERSION, robots_fix_copy
+
+_METRIC_LABELS = {
+    "tbt_ms": "TBT ms (lab proxy for INP; field INP not measured)",
+    "lcp_seconds": "LCP seconds (lab)",
+    "cls": "CLS (lab)",
+}
+
 
 def vis_rate_line(d: dict) -> str:
     """visible/testable for a visibility by_category or by_platform entry.
@@ -166,22 +174,9 @@ _CHECK_BUYER_INFO: list[tuple[str, tuple[str, str, str, str, str]]] = [
         "whoever maintains your website (most web providers handle this routinely); "
         "or we can do it for a flat fee - reply for a quote",
         "~30 minutes",
-        "Once fixed, AI crawlers like ChatGPT's bot and Google's AI bot can visit and read your site. "
-        "Over the weeks following the fix, your content becomes part of what those systems know about "
-        "local practices in your area.",
-        "In your robots.txt file, confirm that no Disallow rule blocks GPTBot, PerplexityBot, "
-        "ClaudeBot, or Googlebot.",
-    )),
-    ("llms_txt", (
-        "AI content map (llms.txt)",
-        "whoever maintains your website (most web providers handle this routinely); "
-        "or we can do it for a flat fee - reply for a quote",
-        "~1 hour",
-        "Once added, AI agents have a machine-readable list of your key pages and services. "
-        "Over the weeks following the fix, this helps AI tools represent your practice more completely "
-        "when they answer questions about local services.",
-        "Create a plain text file at /llms.txt on your website listing your key pages, services, "
-        "and a one-sentence description of each.",
+        "Once fixed, the search bots behind ChatGPT search, Claude, Perplexity, Google AI Overviews "
+        "and Bing Copilot can read your site and cite it in their answers.",
+        robots_fix_copy(),
     )),
     ("structured_data_depth", (
         "Structured data depth",
@@ -243,9 +238,7 @@ _PASS_EVIDENCE: list[tuple[str, str]] = [
     ("indexability",
         "We confirmed your pages are not blocking search engines or AI crawlers from indexing them; they are fully accessible."),
     ("crawler_access",
-        "We checked whether AI crawlers (ChatGPT's bot, Google's AI bot, and others) are allowed to visit your site; they are all permitted, so nothing to fix here."),
-    ("llms_txt",
-        "We checked whether your site has an AI-readable content map in place; it is, so nothing to fix here."),
+        "We checked whether the AI search and assistant bots (OpenAI, Anthropic, Perplexity, Google, Bing and others) are allowed to visit your site; they are all permitted, so nothing to fix here."),
     ("structured_data_depth",
         "We checked the depth of your structured data coverage; it meets the threshold, so nothing to fix here."),
     ("content_structure",
@@ -272,9 +265,7 @@ _FAIL_EVIDENCE: list[tuple[str, str]] = [
     ("indexability",
         "We checked whether your pages are accessible to search engines; issues were found that block indexing."),
     ("crawler_access",
-        "We checked whether AI crawlers are allowed to visit your site; one or more were blocked, so AI bots cannot index your content."),
-    ("llms_txt",
-        "We checked whether your site has an AI-readable content map; none was found, so AI agents have no guided way to navigate your content."),
+        "We checked whether the AI search and assistant bots are allowed to visit your site; one or more were blocked, so those engines cannot index or cite your content."),
     ("structured_data_depth",
         "We checked the depth of structured data across your pages; only a small fraction of pages have it, "
         "so AI tools have limited structured facts about your practice to draw on."),
@@ -800,7 +791,7 @@ def generate_report(
             "",
             f"**URL:** {url or seo_results.get('url', 'N/A')}",
             f"**Date:** {now}",
-            f"**Framework:** AVR v1.0.0",
+            f"**Framework:** {AVR_LABEL}",
             "",
             "---",
         ])
@@ -1020,7 +1011,7 @@ def generate_report(
                 lines.append("| Metric | Value |")
                 lines.append("|--------|-------|")
                 for k, v in check["metrics"].items():
-                    label = k.replace("_", " ").title()
+                    label = _METRIC_LABELS.get(k, k.replace("_", " ").title())
                     lines.append(f"| {label} | {v} |")
                 lines.append("")
 
@@ -1035,7 +1026,12 @@ def generate_report(
 
         if "schemas" in check:
             if check["schemas"]:
-                types = [s.get("type", "?") for s in check["schemas"] if s.get("valid_json")]
+                types = []
+                for s in check["schemas"]:
+                    if s.get("valid_json"):
+                        t = s.get("type", "?")
+                        types.extend(t if isinstance(t, list) else [t])
+                types = [str(t) for t in types]
                 lines.append(f"Schema types found: {', '.join(types) if types else 'None'}")
             else:
                 lines.append("No structured data found.")
@@ -1420,7 +1416,7 @@ def generate_report(
         lines.append(disclaimer)
     else:
         lines.extend([
-            "*Generated by AI Visibility Readiness Framework v1.0.0*",
+            f"*Generated by AI Visibility Readiness Framework v{AVR_VERSION}*",
             f"*Methodology: [FRAMEWORK.md](../FRAMEWORK.md)*",
             "",
             "**Disclaimer:** Citation monitoring results (Section 3, when present) are point-in-time observations.",

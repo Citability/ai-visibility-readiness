@@ -45,6 +45,7 @@ import sys
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from ai_crawlers import AVR_LABEL
 
 
 CSV_GLOB_DEFAULT = str(Path.home() / "Downloads" / "chudi.dev_AIPerformanceOverviewStats_*.csv")
@@ -352,7 +353,7 @@ def run_section_citation_decay(csv_path: str | None = None) -> dict[str, Any]:
             },
         },
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §7 (Citation Decay Rate keystone moat metric, ratified 2026-05-22)",
+        "spec_version": f"{AVR_LABEL} §7 (Citation Decay Rate keystone moat metric, ratified 2026-05-22)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
     }

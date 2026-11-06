@@ -27,6 +27,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import AVR_LABEL
 
 
 USER_AGENT = (
@@ -188,7 +189,7 @@ def run_section_markdown_negotiation(url: str) -> dict[str, Any]:
         "pass_count": pass_count,
         "total_checks": len(checks),
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.9 (Cloudflare Radar markdown savings data, May 2026)",
+        "spec_version": f"{AVR_LABEL} §2.9 (Cloudflare Radar markdown savings data, May 2026)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
         "cloudflare_baseline": {

@@ -14,7 +14,8 @@ Three checks:
   C1: Response time to AI user-agent (is the site responsive enough
       for crawler budget? <3s threshold)
   C2: robots.txt allows at least the major AI crawlers (not fully
-      Disallow: / for ClaudeBot, GPTBot, PerplexityBot)
+      Disallow: / for the AI search bots OAI-SearchBot, Claude-SearchBot,
+      PerplexityBot; training-bot opt-outs are reported, not failed)
   C3: No aggressive rate-limiting detected (429 on repeated requests
       within 5 seconds)
 
@@ -34,6 +35,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 import requests
+from ai_crawlers import AI_SEARCH_BOTS, AVR_LABEL, parse_robots_groups, status_for
 
 
 USER_AGENT = (
@@ -132,27 +134,18 @@ def check_robots_allows_crawling(site_root: str) -> dict[str, Any]:
         result["evidence"].append({"error": f"{type(e).__name__}", "url": url})
         return result
 
-    major_crawlers = ["ClaudeBot", "GPTBot", "PerplexityBot"]
-    fully_blocked = []
-
-    lines = body.splitlines()
-    current_agent = None
-    for line in lines:
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#"):
-            continue
-        if stripped.lower().startswith("user-agent:"):
-            current_agent = stripped.split(":", 1)[1].strip()
-        elif stripped.lower().startswith("disallow:") and current_agent:
-            path = stripped.split(":", 1)[1].strip()
-            if path == "/" and current_agent in major_crawlers:
-                fully_blocked.append(current_agent)
+    # Search bots decide AI citation; training opt-outs are reported, not failed.
+    groups = parse_robots_groups(body)
+    major_crawlers = list(AI_SEARCH_BOTS)
+    fully_blocked = [c for c in major_crawlers if status_for(groups, c) == "blocked"]
+    training_opt_outs = [c for c in ("GPTBot", "ClaudeBot", "Google-Extended") if status_for(groups, c) == "blocked"]
 
     result["passed"] = len(fully_blocked) == 0
     result["evidence"].append({
         "major_crawlers_checked": major_crawlers,
         "fully_blocked": fully_blocked,
-        "note": f"{len(fully_blocked)} of {len(major_crawlers)} major AI crawlers fully blocked" if fully_blocked else "No major AI crawlers fully blocked",
+        "training_opt_outs": training_opt_outs,
+        "note": f"{len(fully_blocked)} of {len(major_crawlers)} AI search bots fully blocked" if fully_blocked else "No AI search bots fully blocked",
         "cloudflare_context": {
             "claudebot_crawl_ratio": "10,600:1 (declining 16.9%)",
             "gptbot_crawl_ratio": "1,000:1 (declining 11.9%)",
@@ -272,7 +265,7 @@ def run_section_crawl_signal(url: str) -> dict[str, Any]:
         "pass_count": pass_count,
         "total_checks": len(checks),
         "recommendations": recommendations,
-        "spec_version": "AVR v1.1.0 §2.12 (Cloudflare Radar crawl-to-refer data, May 2026)",
+        "spec_version": f"{AVR_LABEL} §2.12 (Cloudflare Radar crawl-to-refer data, May 2026)",
         "cost_usd": 0.0,
         "label": "VERIFIABLE",
         "cloudflare_baseline": {
