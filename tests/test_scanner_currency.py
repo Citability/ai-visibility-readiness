@@ -225,15 +225,73 @@ def test_blocking_a_search_bot_is_flagged():
     _, groups = rar.check_ai_rules_present(txt)
     r3 = rar.check_rule_completeness(groups)
     assert r3["passed"] is False
-    assert r3["evidence"][0]["inconsistencies"][0]["type"] == "mixed_search_policy"
+    assert r3["evidence"][0]["inconsistencies"][0]["type"] == "blocked_search_or_user_bot"
+    assert r3["evidence"][0]["blocked_search_or_user"] == ["PerplexityBot"]
 
 
-def test_missing_ai_search_bots_fails_completeness():
+def test_unnamed_search_bots_do_not_fail_completeness():
+    # Training-only opt-out with no search bot named: search bots are allowed by
+    # default, so R3 passes (citability-dev #335). Missing names are informational.
     txt = "User-agent: GPTBot\nUser-agent: ClaudeBot\nUser-agent: Google-Extended\nDisallow: /\n"
     _, groups = rar.check_ai_rules_present(txt)
     r3 = rar.check_rule_completeness(groups)
+    assert r3["passed"] is True
+    ev = r3["evidence"][0]
+    assert set(ev["missing_search_bots"]) == {"OAI-SearchBot", "Claude-SearchBot", "PerplexityBot"}
+    assert ev["missing_is_informational"] is True
+    assert ev["training_opt_outs"] == ["ClaudeBot", "GPTBot", "Google-Extended"]
+
+
+WILDCARD_ALLOWED = """
+User-agent: *
+Allow: /
+
+User-agent: GPTBot
+User-agent: OAI-SearchBot
+User-agent: PerplexityBot
+Allow: /
+"""
+
+
+def test_wildcard_allowed_search_bot_passes():
+    # Claude-SearchBot is not named but the wildcard group allows it: PASS.
+    # This is the citability.dev / karinkrisdiva.com shape that flipped to
+    # PARTIAL in the first #18 audit.
+    r2, groups = rar.check_ai_rules_present(WILDCARD_ALLOWED)
+    assert r2["passed"] is True
+    r3 = rar.check_rule_completeness(groups)
+    assert r3["passed"] is True
+    ev = r3["evidence"][0]
+    assert ev["search_bot_status"]["Claude-SearchBot"] == "allowed_by_default"
+    assert ev["blocked_search_or_user"] == []
+    assert "Claude-SearchBot" in ev["missing_search_bots"]
+
+
+def test_wildcard_allowed_section_verdict_complete(monkeypatch):
+    monkeypatch.setattr(rar, "_fetch_robots_txt", lambda root: (WILDCARD_ALLOWED, None, 200))
+    out = rar.run_section_robots_ai_rules("https://example.com")
+    assert out["section_verdict"] == "AI-RULES-COMPLETE"
+    ids = [r["id"] for r in out["recommendations"]]
+    assert "rec-name-search-bots" in ids
+    assert "rec-unblock-search-bots" not in ids
+
+
+def test_explicit_user_fetch_block_fails():
+    txt = WILDCARD_ALLOWED + "\nUser-agent: ChatGPT-User\nDisallow: /\n"
+    _, groups = rar.check_ai_rules_present(txt)
+    r3 = rar.check_rule_completeness(groups)
     assert r3["passed"] is False
-    assert set(r3["evidence"][0]["missing_search_bots"]) == {"OAI-SearchBot", "Claude-SearchBot", "PerplexityBot"}
+    assert r3["evidence"][0]["blocked_search_or_user"] == ["ChatGPT-User"]
+
+
+def test_wildcard_only_block_is_reported_not_attributed():
+    # As in #335, a wildcard group is not an AI-specific rule: a search bot
+    # blocked only by "User-agent: *" is recorded but does not fail R3.
+    txt = "User-agent: *\nDisallow: /\n\nUser-agent: GPTBot\nDisallow: /\n"
+    _, groups = rar.check_ai_rules_present(txt)
+    r3 = rar.check_rule_completeness(groups)
+    assert r3["passed"] is True
+    assert "OAI-SearchBot" in r3["evidence"][0]["blocked_by_wildcard_only"]
 
 
 # ------------------------------------------------------------ 10: INP label

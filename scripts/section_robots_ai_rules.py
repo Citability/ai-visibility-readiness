@@ -11,16 +11,15 @@ Three checks:
   R2: AI-specific user-agent rules present (any current search, user-fetch
       or training bot from ai_crawlers.py; Claude-Web / anthropic-ai are
       reported as legacy matches only and do not count).
-  R3: Rule completeness - all three AI search bots (OAI-SearchBot,
-      Claude-SearchBot, PerplexityBot) explicitly addressed, at most one of
-      the training bots GPTBot / ClaudeBot / Google-Extended unaddressed, and
-      no search-class inconsistency (one AI search bot blocked while another
-      is allowed). Blocking training bots while allowing search bots is a
-      legitimate policy and is NOT flagged.
+  R3: No search or user-fetch bot (OAI-SearchBot, Claude-SearchBot,
+      PerplexityBot, Googlebot, Bingbot, ChatGPT-User, ...) is blocked at "/"
+      by a group that names it. Same rule as citability-dev PR #335: a bot that
+      is not named, or is allowed through the wildcard group, passes. Blocking
+      training bots only is a legitimate opt-out and is NOT flagged.
 
 Verdict bands:
   AI-RULES-COMPLETE = R1 + R2 + R3 all pass (robots.txt with complete AI coverage)
-  AI-RULES-PARTIAL  = R1 + R2 pass, R3 fails (has rules but inconsistent)
+  AI-RULES-PARTIAL  = R1 + R2 pass, R3 fails (a search or user-fetch bot is blocked)
   AI-RULES-MISSING  = R1 or R2 fail (no robots.txt or no AI rules)
 
 Cost: $0 (HTTP GET + local parsing).
@@ -35,7 +34,7 @@ from urllib.parse import urlparse
 
 import requests
 from ai_crawlers import (
-    AI_SEARCH_BOTS, AVR_LABEL, BOT_CLASS, LEGACY_BOTS, SEARCH_BOTS, TRAIN_BOTS, USER_BOTS,
+    AI_SEARCH_BOTS, AVR_LABEL, BOT_CLASS, CITATION_BOTS, LEGACY_BOTS, SEARCH_BOTS, TRAIN_BOTS, USER_BOTS,
     addressed, named_agents, parse_robots_groups, status_for,
 )
 
@@ -161,7 +160,15 @@ def check_ai_rules_present(robots_txt: str | None) -> tuple[dict[str, Any], list
 
 
 def check_rule_completeness(groups: list[dict]) -> dict[str, Any]:
-    """Check R3: AI search bots addressed, training bots mostly addressed, no search-class split."""
+    """Check R3: no search or user-fetch bot is explicitly blocked.
+
+    Same rule as citability-dev lib/scan-checks.ts evaluateRobotsAiRules
+    (PR #335): a search or user-fetch bot fails only when a group that names it
+    blocks "/". A bot that is not named, or is allowed through the wildcard
+    group, passes; naming it is good practice but not required. Blocking only
+    training bots is an opt-out and passes. Wildcard-only blocks are reported
+    as evidence but, as in #335, are not attributed to AI bots.
+    """
     result: dict[str, Any] = {
         "id": "ai-rules-completeness",
         "label": "VERIFIABLE",
@@ -181,32 +188,41 @@ def check_rule_completeness(groups: list[dict]) -> dict[str, Any]:
     coverage_rate = len(covered) / len(MAJOR_AI_CRAWLERS)
 
     search_status = {c: status_for(groups, c) for c in REQUIRED_SEARCH_BOTS}
+    access_status = {c: status_for(groups, c) for c in CITATION_BOTS}
     training_status = {c: status_for(groups, c) for c in MAJOR_TRAINING_BOTS}
-    blocked_search = sorted(c for c, st in search_status.items() if st == "blocked")
-    allowed_search = sorted(c for c, st in search_status.items() if st != "blocked")
+    blocked_access = sorted(
+        c for c, st in access_status.items() if st == "blocked" and addressed(groups, c)
+    )
+    wildcard_blocked = sorted(
+        c for c, st in access_status.items() if st == "blocked" and not addressed(groups, c)
+    )
 
     inconsistency = []
-    if blocked_search and allowed_search:
+    if blocked_access:
         inconsistency.append({
-            "type": "mixed_search_policy",
-            "blocked": blocked_search,
-            "allowed": allowed_search,
-            "note": "Some AI search bots are blocked while others are allowed; the blocked "
-                    "engines cannot cite this site.",
+            "type": "blocked_search_or_user_bot",
+            "blocked": blocked_access,
+            "note": "robots.txt names these search or user-fetch bots and blocks them at /; "
+                    "those engines cannot cite or read this site.",
         })
 
-    training_opt_out = sorted(c for c, st in training_status.items() if st == "blocked")
+    training_opt_out = sorted(
+        c for c, st in training_status.items() if st == "blocked" and addressed(groups, c)
+    )
 
-    result["passed"] = not missing_search and len(missing_training) <= 1 and not inconsistency
+    result["passed"] = not blocked_access
     result["evidence"].append({
         "major_crawlers_total": len(MAJOR_AI_CRAWLERS),
         "covered": covered,
         "missing": missing,
         "missing_search_bots": missing_search,
         "missing_training_bots": missing_training,
+        "missing_is_informational": True,
         "coverage_rate": round(coverage_rate, 2),
         "has_wildcard": any("*" in g["agents"] for g in groups),
         "search_bot_status": search_status,
+        "blocked_search_or_user": blocked_access,
+        "blocked_by_wildcard_only": wildcard_blocked,
         "training_opt_outs": training_opt_out,
         "inconsistencies": inconsistency,
     })
@@ -254,22 +270,26 @@ def run_section_robots_ai_rules(url: str) -> dict[str, Any]:
         })
     if not r3["passed"] and r2["passed"]:
         ev = r3["evidence"][0] if r3["evidence"] else {}
-        missing = ev.get("missing", [])
-        inconsistencies = ev.get("inconsistencies", [])
-        if missing:
+        blocked = ev.get("blocked_search_or_user", [])
+        if blocked:
             recommendations.append({
-                "id": "rec-complete-ai-rules",
-                "priority": 2,
-                "action": f"Add robots.txt rules for missing AI crawlers: {', '.join(missing)}.",
-            })
-        if inconsistencies:
-            recommendations.append({
-                "id": "rec-fix-inconsistent-rules",
+                "id": "rec-unblock-search-bots",
                 "priority": 1,
                 "action": (
-                    "Fix inconsistent AI search bot policy: some AI search bots are blocked "
-                    "while others are allowed, so the blocked engines cannot cite you. "
+                    f"Unblock these search or user-fetch bots in robots.txt: {', '.join(blocked)}. "
+                    "While they are blocked those engines cannot cite or read you. "
                     "Blocking training bots is fine and is not flagged."
+                ),
+            })
+    if r3["passed"] and r3["evidence"]:
+        missing = r3["evidence"][0].get("missing_search_bots", [])
+        if missing:
+            recommendations.append({
+                "id": "rec-name-search-bots",
+                "priority": 3,
+                "action": (
+                    f"Optional: name {', '.join(missing)} explicitly with Allow: / so the policy "
+                    "is clear. They are already allowed, so this does not change the verdict."
                 ),
             })
 
